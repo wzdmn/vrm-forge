@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3D 角色制作平台 · MVP</title>
+<style>
+  body { font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; margin: 0; background: #f4f4f5; color: #222; }
+  header { background: #1f2937; color: #fff; padding: 14px 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+  header h1 { font-size: 18px; margin: 0; }
+  header .bal { font-size: 14px; }
+  header .bal b { color: #fbbf24; }
+  main { max-width: 1100px; margin: 0 auto; padding: 16px; }
+  section { background: #fff; border: 1px solid #ddd; border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  h2 { font-size: 16px; margin: 0 0 12px; }
+  .hint { font-size: 13px; color: #666; line-height: 1.6; }
+  label { display: block; font-size: 14px; margin: 8px 0 4px; }
+  input[type=text], input[type=file] { font-size: 14px; padding: 6px 8px; border: 1px solid #bbb; border-radius: 6px; width: 100%; max-width: 420px; box-sizing: border-box; }
+  button { padding: 7px 14px; font-size: 14px; cursor: pointer; border: 1px solid #888; border-radius: 6px; background: #fff; }
+  button.primary { background: #1f2937; color: #fff; border-color: #1f2937; }
+  button:disabled { opacity: 0.45; cursor: default; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { border-bottom: 1px solid #e5e5e5; padding: 7px 6px; text-align: left; vertical-align: top; }
+  th { color: #555; }
+  .status { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; background: #e5e7eb; }
+  .status.queued { background: #e0e7ff; } .status.generating { background: #fef3c7; }
+  .status.decimating { background: #fef3c7; } .status.rigging { background: #ddd6fe; }
+  .status.done { background: #d1fae5; } .status.failed { background: #fee2e2; color: #b00020; }
+  .err { color: #b00020; font-size: 12px; word-break: break-all; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
+  .card { border: 1px solid #ddd; border-radius: 10px; padding: 10px; cursor: pointer; background: #fff; }
+  .card.sel { outline: 2px solid #1f2937; }
+  .card img { width: 100%; height: 220px; object-fit: contain; background: #eee; border-radius: 6px; }
+  .card h3 { font-size: 15px; margin: 8px 0 4px; }
+  .card p { font-size: 13px; color: #555; margin: 2px 0; }
+  .tag { display: inline-block; font-size: 11px; background: #e0e7ff; border-radius: 4px; padding: 1px 6px; margin-right: 4px; }
+  .tag.warn { background: #fef3c7; }
+  #detail { display: none; }
+  #detail iframe { width: 100%; height: 560px; border: 1px solid #ccc; border-radius: 8px; background: #e8e8e8; }
+  .exports { margin-top: 10px; display: flex; gap: 8px; flex-wrap: wrap; }
+  .exports a { padding: 7px 14px; font-size: 14px; border: 1px solid #1f2937; border-radius: 6px; color: #1f2937; text-decoration: none; background: #fff; }
+  .kv { font-size: 13px; color: #444; line-height: 1.8; word-break: break-all; }
+  .vrm-note { margin-top: 8px; padding: 8px 10px; font-size: 13px; color: #7a4a00; background: #fff4dd; border: 1px solid #e0b84f; border-radius: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>3D 角色制作平台 · MVP</h1>
+  <div class="bal">Tripo 余额：<b id="balance">加载中…</b> <button id="btn-bal" style="padding:3px 10px">刷新</button></div>
+</header>
+<main>
+  <section>
+    <h2>① 上传全身立绘，建生成任务</h2>
+    <form id="upload-form">
+      <label>角色名字</label>
+      <input type="text" name="name" placeholder="例如：银发剑客" maxlength="60" required>
+      <label>全身立绘（png / jpg / webp，正面全身、头脚完整、白底最佳）</label>
+      <input type="file" name="image" accept=".png,.jpg,.jpeg,.webp" required>
+      <label><input type="checkbox" name="rig" checked style="width:auto"> 生成后自动绑骨（+25 积分；不勾选则只做生成+减面 65 积分）</label>
+      <p class="hint">生成+减面固定 65 积分。任务进入队列后后台依次执行：生成 → 减面 → 绑骨（勾选时）。失败可重试，已成功的步骤不重复扣积分。</p>
+      <button class="primary" type="submit" id="btn-upload">上传并开始生成</button>
+      <span id="upload-msg" class="hint"></span>
+    </form>
+  </section>
+
+  <section>
+    <h2>② 任务队列 <span class="hint">（每 3 秒自动刷新）</span></h2>
+    <table>
+      <thead><tr><th>任务</th><th>状态</th><th>进度</th><th>Tripo 任务</th><th>耗时 / 积分</th><th>操作</th></tr></thead>
+      <tbody id="task-body"><tr><td colspan="6">加载中…</td></tr></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>③ 角色库</h2>
+    <div class="cards" id="char-list">加载中…</div>
+  </section>
+
+  <section id="detail">
+    <h2 id="detail-name">角色详情</h2>
+    <iframe id="preview-frame" title="3D 预览"></iframe>
+    <div class="exports" id="exports"></div>
+    <div id="vrm-note" class="vrm-note" style="display:none">⚠ 该角色的 VRM 裙摆显示已知问题，正在修：裙摆可能横向张开呈翼状，与 GLB 不一致。请以 GLB 预览为准。</div>
+    <div class="kv" id="detail-info"></div>
+  </section>
+
+  <section>
+    <h2>已知问题 / 未做</h2>
+    <p class="hint">
+      · VRM 裙摆已于 2026-12-10 用 fix3 修好并设为默认，详见 VRM-SKIRT-FIX.md。<br>
+      · 未做：付费 / 账号登录 / 表情 / MToon 材质 / 换装 / 交易。绑骨后的动画（idle）需另跑 retarget，本轮 MVP 不自动做。<br>
+      · 服务器只监听 127.0.0.1，本机访问；数据存在 data/*.json，没有数据库。
+    </p>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const STATUS_CN = { queued: '排队中', generating: '生成中', decimating: '减面中', rigging: '绑骨中', done: '完成', failed: '失败' };
+let selectedChar = null;
+
+async function loadBalance() {
+  try {
+    const r = await fetch('/api/balance');
+    const j = await r.json();
+    $('balance').textContent = j.ok ? `${j.balance} 积分（${j.balance_amount} 元）` : ('获取失败：' + (j.error || ''));
+  } catch (e) { $('balance').textContent = '获取失败：' + e.message; }
+}
+$('btn-bal').addEventListener('click', loadBalance);
+
+async function loadTasks() {
+  try {
+    const r = await fetch('/api/tasks');
+    const j = await r.json();
+    const tb = $('task-body');
+    if (!j.tasks.length) { tb.innerHTML = '<tr><td colspan="6">暂无任务，先上传一张立绘。</td></tr>'; return; }
+    tb.innerHTML = j.tasks.map(t => `<tr>
+      <td><b>${esc(t.name)}</b><br><span class="hint">${esc(t.id)}<br>${esc(t.created_at_cst || '')}</span></td>
+      <td><span class="status ${t.status}">${STATUS_CN[t.status] || t.status}</span><br><span class="hint">${esc(t.stage || '')}</span>${t.error ? `<div class="err">${esc(t.error)}</div>` : ''}</td>
+      <td>${t.progress || 0}%</td>
+      <td class="hint">生成 ${esc(t.tripo_gen_task_id || '—')}<br>减面 ${esc(t.tripo_dec_task_id || '—')}<br>绑骨 ${esc(t.tripo_rig_task_id || '—')}</td>
+      <td>${t.elapsed_seconds != null ? t.elapsed_seconds + 's' : '—'}<br>${t.credits_spent || 0} 积分</td>
+      <td>${t.status === 'failed' ? `<button data-retry="${t.id}">重试</button>` : ''}${t.character_id ? `<button data-view="${t.character_id}">查看角色</button>` : ''}</td>
+    </tr>`).join('');
+    tb.querySelectorAll('[data-retry]').forEach(b => b.addEventListener('click', async () => {
+      b.disabled = true;
+      await fetch(`/api/tasks/${b.dataset.retry}/retry`, { method: 'POST' });
+      loadTasks();
+    }));
+    tb.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => showChar(b.dataset.view)));
+  } catch (e) { $('task-body').innerHTML = `<tr><td colspan="6" class="err">加载失败：${esc(e.message)}</td></tr>`; }
+}
+
+async function loadChars() {
+  try {
+    const r = await fetch('/api/characters');
+    const j = await r.json();
+    const el = $('char-list');
+    if (!j.characters.length) { el.textContent = '角色库为空。'; return; }
+    el.innerHTML = j.characters.map(c => `<div class="card ${selectedChar === c.id ? 'sel' : ''}" data-id="${c.id}">
+      <img src="${esc(c.source_image_url)}" alt="${esc(c.name)}">
+      <h3>${esc(c.name)}</h3>
+      <p>状态：${esc(c.status)}　面数：${c.faces != null ? c.faces.toLocaleString() : '—'}</p>
+      <p>${esc(c.created_at || '')}</p>
+      <p>${c.has_animation ? '<span class="tag">idle 动画</span>' : ''}${c.has_rig ? '<span class="tag">已绑骨</span>' : ''}${c.has_vrm ? '<span class="tag">有 VRM</span>' : ''}${c.vrm_known_issue ? '<span class="tag warn">VRM 裙摆已知问题</span>' : ''}</p>
+    </div>`).join('');
+    el.querySelectorAll('.card').forEach(card => card.addEventListener('click', () => showChar(card.dataset.id)));
+  } catch (e) { $('char-list').textContent = '加载失败：' + e.message; }
+}
+
+async function showChar(id) {
+  const r = await fetch(`/api/characters/${id}`);
+  const j = await r.json();
+  if (!j.character) return;
+  const c = j.character;
+  selectedChar = c.id;
+  loadChars();
+  $('detail').style.display = 'block';
+  $('detail-name').textContent = `角色详情 · ${c.name}`;
+  const glbUrl = c.animated_glb_url || c.glb_url; // 有动画优先播动画 GLB
+  const q = new URLSearchParams({ glb: glbUrl, name: c.name, animated: c.has_animation ? '1' : '0' });
+  if (c.vrm_url) q.set('vrm', c.vrm_url);
+  if (c.vrm_known_issue) q.set('vrm_issue', '1');
+  $('preview-frame').src = '/preview.html?' + q.toString();
+  const ex = [];
+  if (c.glb_url) ex.push(`<a href="/api/download/${c.id}/glb">⬇ 下载 GLB（减面后，${c.faces != null ? c.faces.toLocaleString() + ' 面' : ''}）</a>`);
+  if (c.animated_glb_url) ex.push(`<a href="/api/download/${c.id}/animated">⬇ 下载动画 GLB（idle）</a>`);
+  if (c.rigged_glb_url) ex.push(`<a href="/api/download/${c.id}/rigged">⬇ 下载绑骨 GLB</a>`);
+  if (c.vrm_url) ex.push(`<a href="/api/download/${c.id}/vrm">⬇ 下载 VRM</a>`);
+  $('exports').innerHTML = ex.join('') || '<span class="hint">暂无可下载文件</span>';
+  $('vrm-note').style.display = c.vrm_known_issue ? 'block' : 'none';
+  $('detail-info').innerHTML = `来源图：${esc(c.source_image || '—')}　创建时间：${esc(c.created_at || '—')}<br>` +
+    `生成任务：${esc(c.tripo_gen_task_id || '—')}　减面任务：${esc(c.tripo_dec_task_id || '—')}<br>` +
+    `绑骨任务：${esc(c.tripo_rig_task_id || '—')}　动画任务：${esc(c.tripo_anim_task_id || '—')}　来源：${esc(c.origin || '—')}`;
+  $('detail').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch])); }
+
+$('upload-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = $('btn-upload');
+  btn.disabled = true;
+  $('upload-msg').textContent = '上传中…';
+  try {
+    const fd = new FormData(e.target);
+    if (!fd.get('rig')) fd.set('rig', 'false'); // 未勾选时显式传 false
+    const r = await fetch('/api/tasks', { method: 'POST', body: fd });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+    $('upload-msg').textContent = `任务已创建：${j.task.id}（${j.task.rig_requested ? '含绑骨，共 90 积分' : '仅生成+减面，65 积分'}），队列执行中…`;
+    e.target.reset();
+    loadTasks();
+  } catch (err) { $('upload-msg').textContent = '上传失败：' + err.message; }
+  btn.disabled = false;
+});
+
+loadBalance(); loadTasks(); loadChars();
+setInterval(() => { loadTasks(); }, 3000);
+setInterval(loadBalance, 60000);
+</script>
+</body>
+</html>
