@@ -20,6 +20,14 @@ python3 tools/segmentation/verify.py <rigged.glb> <workdir>/segmented.glb <workd
 blender -b --python tools/segmentation/morph_export.py -- \
   <workdir>/segmented.glb <out.vrm> <out.blend> [<workdir>]
 # 产出：带 blink / aa / ih / ou / ee / oh 眨眼 + 口型的 MToon VRM
+
+# 4. 加弹簧骨 + 碰撞体、导出弹簧版 VRM（需要 Blender 4.x + VRM Add-on）
+blender -b --python tools/segmentation/spring_bones.py -- \
+  <workdir>/segmented-morph.blend <workdir>/segmented-spring.blend <out.vrm> [0.6] [<workdir>]
+# 产出：双马尾各 4 节发骨、裙摆 6 根裙骨、身体 6 个球形碰撞体的弹簧版 VRM。
+# 第 4 个参数是裙摆权重转移比例（默认 0.6，即 60% 转到裙骨、40% 保留原权重）；
+# 第 5 个参数是 split.py 的 workdir（默认取 blend 所在目录）。
+# 跑完必做裙摆检查：平均位移 ≤0.003 才算通过（fix3 不能退化）。
 ```
 
 依赖：Python 3.10+、`numpy`、`Pillow`（`pip install numpy Pillow`）。
@@ -42,6 +50,6 @@ blender -b --python tools/segmentation/morph_export.py -- \
 
 - 分割规则里的眼/嘴中心、椭圆半径是按 run-01（双马尾、正面全身）调的；换角色、换发型、换脸型要重新标定中心，流程见 `docs/SEGMENTATION.md` 第 8 节。
 - 眉毛留在身体网格做顶点组，没有独立成片（独立眉毛薄片做 morph 会漂浮）。
-- 弹簧骨还没做：裙摆权重转移有破坏 fix3 的风险、发骨要逐顶点保静止姿态、验证需多帧运动截图，见路线图。
+- 弹簧骨已做完（见 `spring_bones.py` 和 `docs/SPRING-BONES.md`）：发骨链 2×4 节、裙骨 6 根、碰撞体 6 个；两个坑已修——Blender RNA 集合悬空包装器会丢碰撞体编组引用（按下标重取 uuid）、three-vrm 只按连续对建弹簧关节所以链尾必须加 tip 骨。想调摆幅可改 stiffness / gravity（当前偏含蓄：裙骨 4.3°、发尾约 3 cm）。
 
 详见 `docs/SEGMENTATION.md`（方案 + 验证）和 `docs/EXPRESSION-MTOON.md`（表情清单）。
