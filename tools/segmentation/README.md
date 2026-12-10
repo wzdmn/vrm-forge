@@ -34,6 +34,15 @@ blender -b --python tools/segmentation/spring_bones.py -- \
 
 依赖：Python 3.10+、`numpy`、`Pillow`（`pip install numpy Pillow`）。
 
+## 检查点
+
+第 1、3、4 步结束自动跑检查点（`tools/checkpoints.py`，门禁见 `docs/CHECKPOINTS.md`）：分割后写 `check-split.json`，morph 导出后写 `check-morph.json`，弹簧导出后写 `check-spring.json`；任何一项不合格脚本直接退出，不继续往下跑。Blender 脚本里裙摆复查记 SKIP（脚本不知道修复版 GLB 在哪），完整门禁对已有产物独立复验：
+
+```bash
+python3 tools/checkpoints.py validate morph <out.vrm> --ref <fixed.glb>
+python3 tools/checkpoints.py validate spring <out.vrm> --ref <fixed.glb>
+```
+
 ## 参数化版（run-02/03/04，2026-12-10）
 
 `split_gen.py` / `morph_export_gen.py` / `spring_bones_gen.py` 是同一流程的
