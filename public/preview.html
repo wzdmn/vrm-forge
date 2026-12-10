@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3D 角色预览 — MVP</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  #app { position: fixed; inset: 0; background: #e8e8e8; }
+  canvas { display: block; }
+  #panel {
+    position: absolute; top: 12px; left: 12px; z-index: 10;
+    background: rgba(255,255,255,0.92); border: 1px solid #ccc; border-radius: 8px;
+    padding: 12px 14px; width: 300px; box-shadow: 0 2px 10px rgba(0,0,0,0.12);
+    color: #222; font-size: 14px; line-height: 1.7;
+  }
+  #panel h1 { font-size: 16px; margin: 0 0 8px; }
+  #panel .row { display: flex; justify-content: space-between; gap: 8px; }
+  #panel .row b { font-weight: 600; }
+  #panel .row span { color: #333; text-align: right; word-break: break-all; }
+  #panel button {
+    margin: 6px 6px 0 0; padding: 6px 12px; font-size: 14px; cursor: pointer;
+    border: 1px solid #888; border-radius: 6px; background: #fff; color: #222;
+  }
+  #panel button.active { background: #222; color: #fff; border-color: #222; }
+  #panel button:disabled { opacity: 0.45; cursor: default; }
+  #status { margin-top: 8px; font-size: 13px; color: #555; }
+  #status.error { color: #b00020; }
+  #vrm-warn {
+    display: none; margin-top: 8px; padding: 8px 10px; font-size: 13px; line-height: 1.5;
+    color: #7a4a00; background: #fff4dd; border: 1px solid #e0b84f; border-radius: 6px;
+  }
+  #hint { position: absolute; bottom: 10px; left: 12px; z-index: 10; font-size: 12px; color: #666;
+    background: rgba(255,255,255,0.75); padding: 4px 8px; border-radius: 4px; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "/preview/node_modules/three/build/three.module.js",
+    "three/addons/": "/preview/node_modules/three/examples/jsm/",
+    "@pixiv/three-vrm": "/preview/node_modules/@pixiv/three-vrm/lib/three-vrm.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+<div id="panel">
+  <h1 id="title">3D 角色预览</h1>
+  <div>
+    <button id="btn-glb" class="active">动画 GLB</button>
+    <button id="btn-vrm">VRM</button>
+    <button id="btn-play">⏸ 暂停</button>
+  </div>
+  <div style="margin-top:8px">
+    <div class="row"><b>模型</b><span id="info-model">—</span></div>
+    <div class="row"><b>文件</b><span id="info-file">—</span></div>
+    <div class="row"><b>动画</b><span id="info-anim">—</span></div>
+    <div class="row"><b>当前时间</b><span id="info-time">0.00 s</span></div>
+    <div class="row"><b>动画时长</b><span id="info-dur">—</span></div>
+    <div class="row"><b>面数</b><span id="info-faces">—</span></div>
+    <div class="row"><b>骨骼数</b><span id="info-bones">—</span></div>
+    <div class="row"><b>网格 / 蒙皮</b><span id="info-mesh">—</span></div>
+  </div>
+  <div id="status">正在加载…</div>
+  <div id="vrm-warn">⚠ VRM 裙摆显示已知问题，正在修：裙摆可能横向张开呈翼状，与 GLB 不一致。请以 GLB 预览为准。</div>
+</div>
+<div id="hint">拖动旋转 · 滚轮缩放 · 右键平移（OrbitControls）</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+
+// ---- URL 参数：?glb=/models/xxx.glb&vrm=/models/xxx.vrm&name=角色名&animated=1&vrm_issue=1&model=glb|vrm&t=秒&paused=1&az=度 ----
+// 复用 mvp/preview/index.html 的验证逻辑，仅模型来源改为参数传入；默认预览一律用 GLB。
+const params = new URLSearchParams(location.search);
+const glbUrl = params.get('glb') || '';
+const vrmUrl = params.get('vrm') || '';
+const charName = params.get('name') || '角色';
+const hasAnim = params.get('animated') === '1';
+const vrmIssue = params.get('vrm_issue') === '1';
+const startModel = params.get('model') === 'vrm' && vrmUrl ? 'vrm' : 'glb';
+const seekT = params.has('t') ? parseFloat(params.get('t')) : null;
+const startPaused = params.get('paused') === '1';
+const azDeg = params.has('az') ? parseFloat(params.get('az')) : 0;
+
+document.getElementById('title').textContent = `3D 预览 · ${charName}`;
+if (!vrmUrl) document.getElementById('btn-vrm').disabled = true;
+if (!hasAnim) document.getElementById('btn-glb').textContent = 'GLB（静态）';
+
+const MODELS = {
+  glb: { label: hasAnim ? '动画 GLB' : 'GLB（静态）', file: glbUrl, size: '' },
+  vrm: { label: 'VRM', file: vrmUrl, size: '' },
+};
+
+const $ = (id) => document.getElementById(id);
+const statusEl = $('status');
+function setStatus(msg, isError = false) {
+  statusEl.textContent = msg;
+  statusEl.classList.toggle('error', isError);
+  console.log('[preview]', msg);
+}
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xe8e8e8);
+
+const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 100);
+camera.position.set(0.6, 1.15, 2.4);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.1;
+$('app').appendChild(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 0.75, 0);
+if (azDeg) {
+  const r = camera.position.clone().sub(controls.target);
+  const a = THREE.MathUtils.degToRad(azDeg);
+  const x = r.x * Math.cos(a) - r.z * Math.sin(a);
+  const z = r.x * Math.sin(a) + r.z * Math.cos(a);
+  camera.position.set(controls.target.x + x, camera.position.y, controls.target.z + z);
+}
+controls.enableDamping = true;
+controls.update();
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.9));
+const key = new THREE.DirectionalLight(0xffffff, 2.2);
+key.position.set(2, 4, 3);
+scene.add(key);
+const fill = new THREE.DirectionalLight(0xffffff, 0.9);
+fill.position.set(-3, 2, -1);
+scene.add(fill);
+const rim = new THREE.DirectionalLight(0xffffff, 0.7);
+rim.position.set(0, 3, -4);
+scene.add(rim);
+
+const grid = new THREE.GridHelper(4, 20, 0xbbbbbb, 0xcccccc);
+grid.position.y = 0;
+scene.add(grid);
+
+const loader = new GLTFLoader();
+loader.register((parser) => new VRMLoaderPlugin(parser));
+
+let current = null;
+let mixer = null;
+let clip = null;
+let playing = true;
+let clockTime = 0;
+
+function countModel(root) {
+  let faces = 0, meshes = 0, skins = 0, bones = 0;
+  root.traverse((o) => {
+    if (o.isMesh || o.isSkinnedMesh) {
+      meshes++;
+      const g = o.geometry;
+      if (g) {
+        const pos = g.attributes.position;
+        faces += g.index ? g.index.count / 3 : pos.count / 3;
+      }
+      if (o.isSkinnedMesh) {
+        skins++;
+        if (o.skeleton) bones = Math.max(bones, o.skeleton.bones.length);
+      }
+    }
+  });
+  return { faces: Math.round(faces), meshes, skins, bones };
+}
+
+async function loadModel(kind) {
+  const meta = MODELS[kind];
+  if (!meta.file) { setStatus(`${meta.label} 不可用：该角色没有此文件`, true); return; }
+  setStatus(`正在加载 ${meta.label}（${meta.file}）…`);
+  $('vrm-warn').style.display = (kind === 'vrm' && vrmIssue) ? 'block' : 'none';
+  if (current) { scene.remove(current); current = null; }
+  if (mixer) { mixer.stopAllAction(); mixer = null; }
+  clip = null; clockTime = 0;
+  $('btn-glb').classList.toggle('active', kind === 'glb');
+  $('btn-vrm').classList.toggle('active', kind === 'vrm');
+  $('info-model').textContent = `${charName} · ${meta.label}`;
+  $('info-file').textContent = meta.file;
+  $('info-anim').textContent = '—';
+  $('info-dur').textContent = '—';
+  $('info-faces').textContent = '—';
+  $('info-bones').textContent = '—';
+  $('info-mesh').textContent = '—';
+  try {
+    const gltf = await loader.loadAsync(meta.file);
+    let root;
+    if (kind === 'vrm') {
+      const vrm = gltf.userData.vrm;
+      if (!vrm) throw new Error('VRM 扩展未解析：gltf.userData.vrm 为空');
+      VRMUtils.removeUnnecessaryVertices(gltf.scene);
+      if (!params.has('norsan')) VRMUtils.removeUnnecessaryJoints(gltf.scene);
+      root = vrm.scene;
+      window.__vrm = vrm;
+      $('info-anim').textContent = '无动画（静态 T-pose）';
+      $('info-dur').textContent = '—';
+    } else {
+      root = gltf.scene;
+      if (gltf.animations && gltf.animations.length > 0) {
+        clip = gltf.animations[0];
+        mixer = new THREE.AnimationMixer(root);
+        const action = mixer.clipAction(clip);
+        action.play();
+        $('info-anim').textContent = `${clip.name || '(未命名)'}（${gltf.animations.length} 个剪辑）`;
+        $('info-dur').textContent = `${clip.duration.toFixed(2)} s`;
+      } else {
+        $('info-anim').textContent = '无动画（静态展示）';
+      }
+    }
+    const box = new THREE.Box3().setFromObject(root);
+    const center = box.getCenter(new THREE.Vector3());
+    root.position.x -= center.x;
+    root.position.z -= center.z;
+    scene.add(root);
+    current = root;
+
+    const info = countModel(root);
+    $('info-faces').textContent = info.faces.toLocaleString();
+    $('info-bones').textContent = info.bones ? `${info.bones}` : '—';
+    $('info-mesh').textContent = `${info.meshes} 网格 / ${info.skins} 蒙皮`;
+
+    if (seekT !== null && mixer && clip) {
+      mixer.setTime(seekT % clip.duration);
+      mixer.update(0);
+      clockTime = seekT % clip.duration;
+      playing = false;
+      updatePlayBtn();
+      $('info-time').textContent = `${clockTime.toFixed(2)} s（定格）`;
+    }
+    setStatus(kind === 'vrm'
+      ? `VRM 加载成功（VRM 1.0，静态展示，无动画）`
+      : (clip ? `GLB 加载成功，idle 动画自动播放中` : `GLB 加载成功（静态展示，无动画）`));
+    window.__previewReady = true;
+    window.__previewModel = kind;
+    window.__previewInfo = info;
+    renderer.render(scene, camera);
+  } catch (err) {
+    console.error(err);
+    setStatus(`加载失败：${err && err.message ? err.message : err}`, true);
+    window.__previewError = String(err && err.stack ? err.stack : err);
+    window.__previewReady = false;
+  }
+}
+
+function updatePlayBtn() {
+  $('btn-play').textContent = playing ? '⏸ 暂停' : '▶ 播放';
+}
+$('btn-play').addEventListener('click', () => {
+  playing = !playing;
+  updatePlayBtn();
+});
+$('btn-glb').addEventListener('click', () => loadModel('glb'));
+$('btn-vrm').addEventListener('click', () => loadModel('vrm'));
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+const clock = new THREE.Clock();
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.1);
+  if (playing && mixer) {
+    mixer.update(dt);
+    clockTime += dt;
+    if (clip) $('info-time').textContent = `${(clockTime % clip.duration).toFixed(2)} s`;
+  }
+  controls.update();
+  renderer.render(scene, camera);
+}
+
+playing = !startPaused;
+updatePlayBtn();
+loadModel(startModel);
+animate();
+</script>
+</body>
+</html>
