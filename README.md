@@ -36,6 +36,8 @@
 bash scripts/check.sh
 ```
 
+Windows 用户请在 Git Bash 或 WSL 里跑上面这条命令，原生 cmd / PowerShell 跑不了 bash 脚本。
+
 ## 安装
 
 ```bash
