@@ -264,3 +264,16 @@ MToon 参数与 v1 逐项相同（shade 0.8、toony 0.9、shift -0.2、描边 wo
 **预览器坑（同 §8.3，仅测试副本）**：`preview-test/index.html` 加了 `segvrm2` kind
 （`models/segmented-mtoon-v2.vrm`）；主预览器 `mvp/preview/index.html` 未动——
 正式接入时仍要把 kind 判断改成按文件后缀或扩展名识别，而不是白名单。
+
+## 9. 弹簧骨 + 碰撞体（2026-12-10，见 SPRING-BONES.md）
+
+发骨链 2×4 节、裙骨 6 根、碰撞体 6 个（编组 Body）、tip 骨 8 根，全部完成
+并验证。两个坑：① Blender RNA 集合悬空包装器导致碰撞体编组丢引用
+（按下标重取 uuid 修复）；② three-vrm 只按连续对建弹簧关节，单节弹簧
+和链尾关节不模拟（加 tip 骨修复，管理器 12 个关节全在）。验证：前俯
+34° 定步长仿真发尾位移 0.031–0.034 m、裙骨转角 4.32°、回正后归零，
+全程无穿模（最小间隙裙骨 0.0115 m）；裙摆检查平均位移 0.0012（红线
+0.003）通过；6 个 morph 数据层与 v2 逐项相同。MVP 默认 VRM 已替换为
+弹簧版（md5 `99d829d1…`），旧版备份 `char-run-01.vrm.v2`。
+构建脚本：`tools/segmentation/spring_bones.py`，用法：
+`blender -b --python tools/segmentation/spring_bones.py -- <blend_in> <blend_out> <vrm_out> [skirt_transfer] [workdir]`。
