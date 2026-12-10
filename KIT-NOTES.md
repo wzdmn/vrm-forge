@@ -17,8 +17,13 @@
 | `agent/harness.py`、`agent/mock_server.py` | 内部 Agent 测试架子 | 原样复制（本来就是环境变量读 Key） |
 | `agent/run_qwen.py` | 内部 Qwen 测试脚本 | 认证方式改掉，见下 |
 | `docs/VRM-SKIRT-FIX.md` | 内部裙摆修复文档 | 原样复制 |
-| `docs/EXPRESSION-MTOON.md` | 内部 MToon 与表情文档 | 原样复制 |
+| `docs/EXPRESSION-MTOON.md` | 内部 MToon 与表情文档 | 原样复制（2026-12-10 同步了第 5 节：分割 + blink/aa） |
+| `docs/SEGMENTATION.md` | 内部网格分割文档 | 原样复制，只在文首加了一段工具包路径说明 |
 | `tools/export_vrm_mtoon.py` | 内部 MToon 导出脚本 | 原样复制 |
+| `tools/segmentation/split.py` | 内部 `mvp/work/segmentation/split.py` | 改成 CLI 参数：`split.py <rigged.glb> <outdir>`；另存 `pos.npy`（morph_export 需要） |
+| `tools/segmentation/verify.py` | 内部 `mvp/work/segmentation/verify.py` | 改成 CLI 参数：`verify.py <orig.glb> <segmented.glb> <workdir>` |
+| `tools/segmentation/morph_export.py` | 内部 `mvp/work/segmentation/morph_export_v2.py`（6 个 morph） | 只改 SEG 路径为第 4 个 CLI 参数（默认取 segmented.glb 所在目录），其余不动；已在 /tmp 实测复现（blink 438 顶点、其余各 82 顶点，与原版数字一致） |
+| `tools/segmentation/README.md` | 新写 | 分割 + morph 流程、实测数字、已知限制 |
 
 ## 必须改掉的一点：凭证怎么读
 
