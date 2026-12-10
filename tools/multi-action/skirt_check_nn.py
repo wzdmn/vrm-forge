@@ -97,13 +97,14 @@ def skinned_positions(path):
         all_j.append(joints); all_w.append(weights)
     return (np.concatenate(all_skin), np.concatenate(all_pos),
             np.concatenate(all_j), np.concatenate(all_w),
-            [nodes[j].get('name', '') for j in joint_nodes])
+            [nodes[j].get('name', '') for j in joint_nodes],
+            world_arr)  # joint world matrices (for facing detection)
 
 GLB = '/home/hatch/workspace/charakuru-study/mvp/data/models/char-run-01-rigged-fixed.glb'
 DEFAULT_VRM = '/home/hatch/workspace/charakuru-study/mvp/data/models/char-run-01.vrm'
 SPRING_VRM = '/home/hatch/workspace/charakuru-study/mvp/work/segmentation/segmented-spring.vrm'
 
-gp_skin, gp, gj, gw, gjn = skinned_positions(GLB)
+gp_skin, gp, gj, gw, gjn, _gw = skinned_positions(GLB)
 r = np.sqrt(gp[:, 0]**2 + gp[:, 2]**2)
 hip_names = {'mixamorig:Hips', 'mixamorig:LeftUpLeg', 'mixamorig:RightUpLeg'}
 def main_joint(i):
@@ -127,11 +128,25 @@ def nn_stats(ref_pos, cand_pos, mask):
         best = np.minimum(best, d2.min(axis=1))
     return np.sqrt(best), nn_idx
 
+def to_glb_frame(p):
+    """Rotate skinned positions +90 deg about Y: (x,y,z) -> (z,y,-x)."""
+    return np.stack([p[:, 2], p[:, 1], -p[:, 0]], axis=1)
+
 for label, path in (('current default v2', DEFAULT_VRM), ('spring VRM', SPRING_VRM)):
-    cp_skin, cp, cj, cw, cjn = skinned_positions(path)
+    cp_skin, cp, cj, cw, cjn, world_arr = skinned_positions(path)
+    # Facing detection: the Head joint's world +Y axis tilts toward the face.
+    # Arm-fixed VRMs face +Z (rotate back into the GLB frame before matching);
+    # older VRMs / the GLB face +X (no rotation). Without this, an arm-fixed
+    # VRM false-fails at ~0.028 because NN matches the wrong verts.
+    hi = cjn.index('mixamorig:Head')
+    hy = world_arr[hi][:3, 1]
+    note = ''
+    if abs(hy[2]) > abs(hy[0]) and hy[2] > 0:
+        cp_skin = to_glb_frame(cp_skin)
+        note = ' [faces +Z, rotated into GLB frame]'
     d, nn_idx = nn_stats(gp_skin, cp_skin, skirt)
     rr = np.sqrt(cp_skin[nn_idx, 0]**2 + cp_skin[nn_idx, 2]**2)
     verdict = 'PASS' if d.mean() <= 0.003 else 'FAIL (red line 0.003)'
-    print(f"{label}: verts={len(cp)} skirt mean disp {d.mean():.4f} max {d.max():.4f} | "
+    print(f"{label}{note}: verts={len(cp)} skirt mean disp {d.mean():.4f} max {d.max():.4f} | "
           f"radius mean/max {rr.mean():.3f}/{rr.max():.3f} | {verdict}")
 print("DONE")
