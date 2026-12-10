@@ -95,8 +95,8 @@ Tripo 国内站 1 积分 = 0.07 元：
 
 ## 已知限制
 
-- **单网格，无 morph**：Tripo 生成的是单个网格，没有表情变形目标，所以眨眼、口型（aa/ih/ou/ee/oh）目前做不了，需要网格分割后才能做（路线图里有）。
-- **表情**：视线（头转 ±10°）可用，四个方向验证过；真眨眼、口型（aa/ih/ou/ee/oh）做不了——单网格、0 个 morph、没有眼/眉/口骨骼，VRM 表情又不能绑骨骼，六个预设实测都是零变化。弹簧骨也没上（没有发骨/裙骨，动裙摆权重会破坏 fix3 修复）。都要等网格分割后才能做，见 `docs/EXPRESSION-MTOON.md`。
+- **网格分割已完成**：Tripo 生成的单网格已能切成眼 / 嘴 / 头发 / 裙摆 / 身体六个部件（`tools/segmentation/split.py`），权重逐字复制，裙摆 fix3 不受影响，见 `docs/SEGMENTATION.md`。
+- **表情**：视线（头转 ±10°）可用，四个方向验证过；真眨眼 blink 和口型 aa / ih / ou / ee / oh 六个 morph 全部做成并验证通过（blink 眼部 2,158 px 变化，aa 嘴 + 下颌 249 px 变化，ih 76 px、ee 77 px、oh 176 px；ou 最弱只有 34 px，三轮加强后接受，动态播放时比静态差分更易读），见 `tools/segmentation/morph_export.py` 和 `docs/EXPRESSION-MTOON.md`。弹簧骨还没上（没有发骨/裙骨，动裙摆权重会破坏 fix3 修复），待下一步单独做。
 - **MToon 材质**：已完成并设为默认（shade 0.8，描边 0.01），渲染和裙摆复查都通过；脸在 MToon 下比 PBR 暗一档，是卡通阴影风格本身。
 - **裙摆**：VRM 导出后裙摆曾横向张开，已用 fix3（核心权重规则，只改 272 个顶点）修好，见 `docs/VRM-SKIRT-FIX.md`；以后每个新角色导出后都要先跑裙摆检查。
 - **背面/侧面**：只验证了正面效果，背面和侧面质量尚未系统检查。
@@ -110,8 +110,8 @@ public/     网页：角色库 + 3D 预览
 preview/    预览依赖（three.js + three-vrm，npm install 后才有 node_modules）
 tripo/      Tripo 调用脚本：生成、减面、绑骨、动画、查余额
 agent/      Agent 提示词 + 多步测试架子（Qwen / DeepSeek / Kimi）
-docs/       验证记录：裙摆修复、MToon 与表情
-tools/      Blender 工具脚本：VRM 转 MToon 导出
+docs/       验证记录：裙摆修复、MToon 与表情、网格分割
+tools/      Blender 工具脚本：VRM 转 MToon 导出、网格分割 + 表情 morph（tools/segmentation/）
 examples/   立绘要求 + 成品角色的种子格式（仓库里不带模型文件）
 scripts/    check.sh 环境检查
 data/       运行时数据（本地生成，不进仓库）
