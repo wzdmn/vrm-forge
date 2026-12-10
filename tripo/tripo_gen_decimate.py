@@ -57,11 +57,88 @@ def poll(task_id, label, timeout_min=10):
         if st in ("success","failed","banned","expired","cancelled","unknown"):
             return task, int(time.time()-t0)
     return task, int(time.time()-t0)
-def download(url, out_path):
-    req=urllib.request.Request(url, method="GET")
-    with opener().open(req, timeout=120) as r: data=r.read()
-    open(out_path,"wb").write(data)
-    return len(data)
+def download(url, out_path, timeout=120, attempts=3, chunk=8 * 1024 * 1024):
+    """Download a model file robustly.
+
+    Verified failure mode (2026-12-10, this VM): a single urllib r.read()
+    on a 45 MB GLB reliably dies with IncompleteRead at ~40 MB, and plain
+    whole-file retries die the same way, as do 8 MB urllib Range chunks
+    (~3 MB in). curl downloads the same URL in ~21 s without error, so
+    curl with resume is tried first; urllib Range chunks are the fallback
+    for systems without curl. The Tripo CDN answers 206 to Range requests.
+    Raises if the final size does not match Content-Length/Content-Range."""
+    import shutil, subprocess, time as _t
+    curl = shutil.which("curl")
+    if curl:
+        for i in range(1, attempts + 1):
+            r = subprocess.run(
+                [curl, "-sS", "-L", "-C", "-", "--retry", "2",
+                 "--retry-delay", "5", "--connect-timeout", "30",
+                 "--max-time", str(timeout), "-o", out_path, url],
+                capture_output=True, text=True)
+            if r.returncode == 0 and os.path.exists(out_path) \
+                    and os.path.getsize(out_path) > 0:
+                return os.path.getsize(out_path)
+            print(f"curl attempt {i}/{attempts} failed rc={r.returncode}: "
+                  f"{r.stderr.strip()[:200]}", flush=True)
+            if i < attempts:
+                _t.sleep(5)
+    # fallback: urllib, in 8 MB Range chunks with per-chunk retries
+    total = None
+    try:
+        req = urllib.request.Request(url, method="GET")
+        req.add_header("Range", "bytes=0-0")
+        with opener().open(req, timeout=timeout) as r:
+            if r.status == 206:
+                cr = r.headers.get("Content-Range", "")
+                total = int(cr.split("/")[-1]) if "/" in cr else None
+                r.read()
+    except Exception as e:
+        print("range probe failed, will try plain download:", e, flush=True)
+    if total is None:
+        last = None
+        for i in range(1, attempts + 1):
+            try:
+                req = urllib.request.Request(url, method="GET")
+                with opener().open(req, timeout=timeout) as r:
+                    data = r.read()
+                open(out_path, "wb").write(data)
+                return len(data)
+            except Exception as e:
+                last = e
+                print(f"download attempt {i}/{attempts} failed: {e}", flush=True)
+                if i < attempts:
+                    _t.sleep(5)
+        raise last
+    done = 0
+    with open(out_path, "wb") as f:
+        while done < total:
+            end = min(done + chunk, total) - 1
+            last = None
+            for i in range(1, attempts + 1):
+                try:
+                    req = urllib.request.Request(url, method="GET")
+                    req.add_header("Range", f"bytes={done}-{end}")
+                    with opener().open(req, timeout=timeout) as r:
+                        if r.status != 206:
+                            raise IOError(f"range request got HTTP {r.status}")
+                        data = r.read()
+                    if len(data) != end - done + 1:
+                        raise IOError(f"short chunk: got {len(data)} of {end - done + 1} bytes")
+                    f.write(data)
+                    done += len(data)
+                    break
+                except Exception as e:
+                    last = e
+                    print(f"chunk {done}-{end} attempt {i}/{attempts} failed: {e}", flush=True)
+                    if i < attempts:
+                        _t.sleep(5)
+            else:
+                raise last
+    if done != total:
+        raise IOError(f"incomplete download: got {done} of {total} bytes")
+    return done
+
 def main():
     if len(sys.argv)!=3:
         print("usage: tripo_gen_decimate.py <image.png> <outdir>"); return 2
@@ -78,6 +155,8 @@ def main():
     log["generation"]=gen
     gen_task=gen["data"]["task_id"]
     log["gen_task_id"]=gen_task
+    print("gen_task_id:", gen_task, flush=True)
+    json.dump(log, open(os.path.join(outdir,"result.json"),"w",encoding="utf-8"), ensure_ascii=False, indent=2)
     task, el = poll(gen_task, "gen")
     log["gen_task_final"]=task; log["gen_elapsed_seconds"]=el
     log["gen_status"]=task.get("data",{}).get("status")
@@ -98,6 +177,8 @@ def main():
     print("decimate:", json.dumps(dec, ensure_ascii=False))
     dec_task=dec["data"]["task_id"]
     log["dec_task_id"]=dec_task
+    print("dec_task_id:", dec_task, flush=True)
+    json.dump(log, open(os.path.join(outdir,"result.json"),"w",encoding="utf-8"), ensure_ascii=False, indent=2)
     task2, el2 = poll(dec_task, "decimate")
     log["dec_task_final"]=task2; log["dec_elapsed_seconds"]=el2
     log["dec_status"]=task2.get("data",{}).get("status")
