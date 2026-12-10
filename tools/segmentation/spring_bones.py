@@ -320,3 +320,21 @@ print("COLLIDERS:", len(sbj.get("colliders", [])),
 print("humanoid bones:", len(exts.get("VRMC_vrm", {}).get("humanoid", {}).get("humanBones", [])))
 print("morph targets:", len(js["meshes"][0]["primitives"][0].get("targets", [])))
 print("DONE")
+
+# ---- checkpoint: spring gate on the exported VRM ----
+# Skirt recheck is skipped here (no fixed-GLB ref in this script); run the
+# full gate with:
+#   python3 tools/checkpoints.py validate spring <out.vrm> --ref <fixed.glb>
+# Import is guarded (missing checkpoints.py only warns); the validation
+# itself is NOT swallowed -- a crashing gate must fail loudly, and a
+# failing gate stops the pipeline via SystemExit from emit_or_exit.
+try:
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+    from checkpoints import validate_file, emit_or_exit
+    _HAVE_CKPT = True
+except Exception as _ckpt_err:
+    _HAVE_CKPT = False
+    print("CHECKPOINT spring skipped (checkpoints.py unavailable):", _ckpt_err)
+if _HAVE_CKPT:
+    _ok, _m, _c = validate_file("spring", vrm_out, rest_pose_max_diff=float(diff.max()))
+    emit_or_exit("spring", SEG, _m, _c, source=vrm_out)
