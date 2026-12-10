@@ -333,3 +333,21 @@ try:
 except Exception as e:
     print("EXPORT_FAIL", e)
     traceback.print_exc()
+
+# ---- checkpoint: morph gate on the exported VRM ----
+# Skirt recheck is skipped here (no fixed-GLB ref in this script); run the
+# full gate with:
+#   python3 tools/checkpoints.py validate morph <out.vrm> --ref <fixed.glb>
+# Import is guarded (missing checkpoints.py only warns); the validation
+# itself is NOT swallowed -- a crashing gate must fail loudly, and a
+# failing gate stops the pipeline via SystemExit from emit_or_exit.
+try:
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+    from checkpoints import validate_file, emit_or_exit
+    _HAVE_CKPT = True
+except Exception as _ckpt_err:
+    _HAVE_CKPT = False
+    print("CHECKPOINT morph skipped (checkpoints.py unavailable):", _ckpt_err)
+if _HAVE_CKPT:
+    _ok, _m, _c = validate_file("morph", out_vrm)
+    emit_or_exit("morph", SEG, _m, _c, source=out_vrm)
