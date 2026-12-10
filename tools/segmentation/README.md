@@ -1,0 +1,47 @@
+# 网格分割 + 表情 morph（本地工具）
+
+把 Tripo 生成的单网格角色切成眼 / 嘴 / 头发 / 裙摆 / 身体六个部件，再给眼和嘴做真 morph（眨眼、口型），导出带表情的 MToon VRM。**0 Tripo 积分**，全是本地工作。
+
+## 为什么要分割
+
+Tripo 输出是一个整网格、0 个 morph target、没有眼/眉/口骨骼，所以眨眼和口型一开始做不了。分割后眼和嘴成了独立部件，才能做 morph；头发和裙摆独立成部件后，才具备加弹簧骨的前提。
+
+## 流程
+
+```bash
+# 1. 分割（输入：减面 + 绑骨后的 GLB，最好是 fix3 修过的裙摆版本）
+python3 tools/segmentation/split.py <rigged.glb> <workdir>
+# 产出：workdir/segmented.glb、split_report.json、pos.npy、part_*_orig_idx.npy
+
+# 2. 验证（属性逐字相等、三角形多重集相等、裙摆带检查）
+python3 tools/segmentation/verify.py <rigged.glb> <workdir>/segmented.glb <workdir>
+
+# 3. 加 morph、转 MToon、导出 VRM（需要 Blender 4.x + VRM Add-on）
+blender -b --python tools/segmentation/morph_export.py -- \
+  <workdir>/segmented.glb <out.vrm> <out.blend> [<workdir>]
+# 产出：带 blink / aa / ih / ou / ee / oh 眨眼 + 口型的 MToon VRM
+```
+
+依赖：Python 3.10+、`numpy`、`Pillow`（`pip install numpy Pillow`）。
+
+## 怎么做到的
+
+- **定位**：模型面朝 +X；脸是画在贴图上的（眼/眉/嘴没有独立几何），所以区域靠 3D 位置 + 法线 + 主骨骼权重 + 贴图颜色四者交叉判定。眼/嘴是椭圆区 + 距离上限；裙摆沿用 fix3 的规则（Y 0.34–0.64 带、核心权重 ≥0.10、半径 >0.07）。
+- **分离**：glTF 层按三角形重心切分（不经 Blender 导入，避免重排顶点/重算法线出接缝）；POSITION / NORMAL / UV / JOINTS / WEIGHTS 逐字复制，**一个权重都不改**——fix3 修过的裙摆顶点因此天然不受影响。
+- **morph**：blink 是眼顶点沿 Y 向中心线压缩 85% × 衰减；口型是嘴 patch 位移 + 下颌分量（嘴下方脸部顶点下移，平台衰减）。Blender 里顶点匹配须用最近邻（容差 1e-3，优先级眼/嘴 > 发 > 裙 > 身），取整字典匹配会漏顶点。
+
+## 实测数字（run-01，双马尾）
+
+- 分割：eyeA 181 顶点/233 面、eyeB 203/302、mouth 66/92、hair 3015/4497、skirt 796/1209、body 8288/12777，合计 19,110 面；位置/权重误差 0.00；正/背/侧渲染与原模型像素完全相同。
+- blink：438 顶点，最大位移 0.0071，预览器实测眼部 2,158 px 变化。
+- aa：82 顶点，最大位移 0.0094，嘴 + 下颌 249 px 变化。
+- ih/ou/ee/oh：同方法扩展，见 `docs/SEGMENTATION.md`。
+- 裙摆无退化：半径 0.109/0.142，与 fix3 验证值一致。
+
+## 已知限制
+
+- 分割规则里的眼/嘴中心、椭圆半径是按 run-01（双马尾、正面全身）调的；换角色、换发型、换脸型要重新标定中心，流程见 `docs/SEGMENTATION.md` 第 8 节。
+- 眉毛留在身体网格做顶点组，没有独立成片（独立眉毛薄片做 morph 会漂浮）。
+- 弹簧骨还没做：裙摆权重转移有破坏 fix3 的风险、发骨要逐顶点保静止姿态、验证需多帧运动截图，见路线图。
+
+详见 `docs/SEGMENTATION.md`（方案 + 验证）和 `docs/EXPRESSION-MTOON.md`（表情清单）。
