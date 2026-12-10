@@ -4,7 +4,7 @@ Usage:
   python3 tripo.py balance
   python3 tripo.py task <task_id>
 """
-import json, sys, urllib.request
+import json, os, sys, urllib.request
 
 BASE = "https://openapi.tripo3d.com/v3"
 ALLOWED = ["openapi.tripo3d.com"]
