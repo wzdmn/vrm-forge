@@ -3,6 +3,13 @@
 rig-check is free. Rig is paid; only run with --do-rig.
 """
 import json, os, sys, time, urllib.request
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
+try:
+    from checkpoints import validate_file, emit_or_exit
+    _HAVE_CKPT = True
+except Exception as _ckpt_err:  # checkpoints.py missing: warn, keep old behaviour
+    _HAVE_CKPT = False
+    print("checkpoints.py unavailable, skipping gates:", _ckpt_err)
 BASE = "https://openapi.tripo3d.com/v3"
 ALLOWED = ["openapi.tripo3d.com"]
 def _api_key():
@@ -131,6 +138,8 @@ def main():
         print("usage: tripo_rig.py <model_task_id> <outdir> [--do-rig]"); return 2
     model_task, outdir = sys.argv[1], sys.argv[2]
     do_rig = "--do-rig" in sys.argv
+    # optional: --ref <decimated.glb> lets the rig gate check face equality
+    ref = sys.argv[sys.argv.index("--ref") + 1] if "--ref" in sys.argv else None
     os.makedirs(outdir, exist_ok=True)
     log={"model_task_id": model_task, "started_at": time.strftime("%Y-%m-%d %H:%M:%S")}
     log["balance_before"]=get("/account/balance")
@@ -162,6 +171,9 @@ def main():
             log["glb_bytes"]=download(url, p)
             log["downloaded_glb"]=p
             print("downloaded:", p, log["glb_bytes"])
+            if _HAVE_CKPT:
+                _ok, _m, _c = validate_file("rig", p, ref=ref)
+                emit_or_exit("rig", outdir, _m, _c, source=p)
     json.dump(log, open(os.path.join(outdir,"rig-result.json"),"w",encoding="utf-8"), ensure_ascii=False, indent=2)
     return 0 if task.get("data",{}).get("status")=="success" else 1
 
