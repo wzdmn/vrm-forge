@@ -65,6 +65,8 @@ node server/server.js
 3. 角色完成后在线预览 GLB / 动画 / VRM，确认后下载。
 4. VRM 导出在 Blender 里做（见 `docs/VRM-SKIRT-FIX.md` 的流程说明；导出后记得跑裙摆检查）。
 
+每步结束自动跑检查点（见 `docs/CHECKPOINTS.md`），不合格就地停下、不让坏产物往下游流；也可以对已有产物独立复验：`python3 tools/checkpoints.py validate <step> <file> [--ref <上一步产物>]`。
+
 也可以只用命令行跑单步（都在 `tripo/` 下，用法见各文件头注释）：
 
 ```bash
