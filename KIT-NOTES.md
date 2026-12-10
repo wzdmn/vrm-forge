@@ -58,3 +58,5 @@
 2026-12-10 分割 + 表情同步后又扫了一遍：密钥/密码/私钥/钱包/内部连接名/写死本机绝对路径/模型文件（.vrm/.glb/.blend/.env/.npy）/1MB 以上大文件全部 0 命中；三个新脚本的硬编码内部路径已改成 CLI 参数；`morph_export.py` 在 /tmp 实测复现 v2（6 个 morph、顶点数与原版一致）。
 
 2026-12-10 弹簧骨同步后又扫了一遍：密钥/密码/私钥/钱包/内部连接名/写死本机绝对路径/模型文件（.vrm/.glb/.blend/.env/.npy）/1MB 以上大文件全部 0 命中；`spring_bones.py` 的硬编码 SEG 路径已改成 CLI 参数；kit 版脚本在 /tmp 实测复现，输出与原版逐字节一致（md5 `99d829d1…`，3,452,088 字节，87 节点、8 弹簧、6 碰撞体、6 morph）。
+
+2026-12-10 检查点同步：新增 `tools/checkpoints.py` + `docs/CHECKPOINTS.md`，8 个脚本接入检查点（`tripo_gen_decimate.py`、`tripo_decimate.py`、`tripo_rig.py`、`split.py`、`split_gen.py`、`morph_export.py`、`morph_export_gen.py`、`spring_bones.py`、`spring_bones_gen.py`）。正向 8 步全过、反向 5 类坏输入全部拦住；/tmp 端到端复现 split / split_gen / morph_export / spring_bones 全部通过。实施时发现并修了两个问题：fix3 门禁原设计量位移是空检查（绑定姿态下蒙皮与权重无关，固定 GLB 与绑骨 GLB 蒙皮位置逐点相同），改成量权重改动（272 个顶点，全裙摆带、核心权重 ≥ 0.10）；`check_split` 在空部件上 `max()` 会崩（run-02 无裙摆），已修。`tools/skirt_fix.py` 仍未整理进 kit，fix3 门禁目前只能独立复验，不能在脚本内自动跑。
