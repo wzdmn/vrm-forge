@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>多动作测试 — 弹簧版 VRM + Tripo 动画剪辑</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #e8e8e8; }
+  #app { position: fixed; inset: 0; }
+  canvas { display: block; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "./node_modules/three/build/three.module.js",
+    "three/addons/": "./node_modules/three/examples/jsm/",
+    "@pixiv/three-vrm": "./node_modules/@pixiv/three-vrm/lib/three-vrm.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+
+// 多动作测试：把 Tripo retarget 的动画剪辑重定向到弹簧版 VRM 上播放，
+// 定步长 1/60s 采样弹簧响应。?clip=<相对路径的 .glb>&loops=2
+// 剪辑的骨骼名是 mixamorig:Hips（带冒号），VRM 里是 mixamorigHips，
+// 重命名轨道后用 AnimationMixer 直接绑到 vrm.scene 上。
+// 水平根运动默认归零（只留 Y 上下），模型留在画面中央；跳跃的 Y 起伏保留。
+const params = new URLSearchParams(location.search);
+const clipPath = params.get('clip') || '';
+const loops = parseInt(params.get('loops') || '2', 10);
+const fadeSec = parseFloat(params.get('fade') || '0');
+if (!clipPath) throw new Error('missing ?clip=');
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xe8e8e8);
+const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 100);
+camera.position.set(0.9, 1.15, 3.0);
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.1;
+document.getElementById('app').appendChild(renderer.domElement);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 0.75, 0);
+controls.update();
+scene.add(new THREE.AmbientLight(0xffffff, 0.9));
+const key = new THREE.DirectionalLight(0xffffff, 2.2);
+key.position.set(2, 4, 3); scene.add(key);
+const fill = new THREE.DirectionalLight(0xffffff, 0.9);
+fill.position.set(-3, 2, -1); scene.add(fill);
+const grid = new THREE.GridHelper(4, 20, 0xbbbbbb, 0xcccccc);
+grid.position.y = 0; scene.add(grid);
+
+const COLLIDERS = [
+  ['mixamorigHips', 0.07], ['mixamorigSpine', 0.07],
+  ['mixamorigLeftUpLeg', 0.055], ['mixamorigRightUpLeg', 0.055],
+  ['mixamorigLeftArm', 0.045], ['mixamorigRightArm', 0.045],
+];
+const TRACK = [
+  ['HairR_tip', 'HairR3', 'mixamorigHead'],
+  ['HairL_tip', 'HairL3', 'mixamorigHead'],
+  ['SkirtFront', 'SkirtFront', 'mixamorigHips'],
+  ['SkirtBack', 'SkirtBack', 'mixamorigHips'],
+];
+
+const loader = new GLTFLoader();
+// autoUpdateHumanBones: false —— 否则 vrm.update() 每帧把 normalized 人形骨姿态
+// 拷回 raw 骨骼，会覆盖 AnimationMixer 写进去的剪辑旋转（实测 195 条绑定全在、
+// 动作在跑，但骨骼一动不动就是这个原因）。关掉后弹簧骨仍正常更新。
+loader.register((parser) => new VRMLoaderPlugin(parser, { autoUpdateHumanBones: false }));
+const gltf = await loader.loadAsync('models/segmented-spring.vrm');
+const vrm = gltf.userData.vrm;
+const root = vrm.scene;
+const box = new THREE.Box3().setFromObject(root);
+const center = box.getCenter(new THREE.Vector3());
+root.position.x -= center.x;
+root.position.z -= center.z;
+scene.add(root);
+const boneByName = {};
+root.traverse((o) => { if (o.isBone) boneByName[o.name] = o; });
+window.__vrm = vrm;
+
+// 读剪辑并重命名轨道
+const clipGltf = await loader.loadAsync(clipPath);
+const srcClip = clipGltf.animations[0];
+const clip = srcClip.clone();
+let renamed = 0, unmapped = [];
+for (const t of clip.tracks) {
+  const old = t.name;
+  const neu = old.replace(/^mixamorig:/, 'mixamorig');
+  if (neu !== old) { t.name = neu; renamed++; }
+  const nodeName = neu.split('.')[0];
+  if (!boneByName[nodeName]) unmapped.push(nodeName);
+}
+// 水平根运动归零：只留 Y。Hips 平移轨道每 3 个值一组（x,y,z）。
+for (const t of clip.tracks) {
+  if (t.name === 'mixamorigHips.position') {
+    const v = t.values;
+    const x0 = v[0], z0 = v[2];
+    for (let i = 0; i < v.length; i += 3) { v[i] = x0; v[i + 2] = z0; }
+  }
+}
+console.log('[action] clip', srcClip.name, 'duration', clip.duration.toFixed(2),
+  'tracks', clip.tracks.length, 'renamed', renamed,
+  'unmapped', [...new Set(unmapped)]);
+
+const mixer = new THREE.AnimationMixer(root);
+const action = mixer.clipAction(clip);
+action.setLoop(THREE.LoopRepeat, loops);
+action.clampWhenFinished = false;
+// 注意：先不 play——静置基线期间只跑 vrm.update，不跑 mixer。
+// 之前版本静置时也在跑 mixer，2s 静置就吃掉了动作的大半预算，
+// 采样中途动作结束、绑定突然恢复 T-pose，头发被甩出 147° 的假峰值。
+
+const colliderNodes = COLLIDERS.map(([name, r]) => ({ name, r, node: boneByName[name] }));
+const tmpV = new THREE.Vector3();
+const tmpM = new THREE.Matrix4();
+function worldPos(node) { node.getWorldPosition(tmpV); return tmpV.clone(); }
+function localOffset(bone, centerBone) {
+  centerBone.updateWorldMatrix(true, false);
+  tmpM.copy(centerBone.matrixWorld).invert();
+  return worldPos(bone).applyMatrix4(tmpM);
+}
+function rigidPredicted(centerBone, offset) {
+  centerBone.updateWorldMatrix(true, false);
+  return offset.clone().applyMatrix4(centerBone.matrixWorld);
+}
+
+const DT = 1 / 60;
+const shots = {};
+function shot(name) {
+  renderer.render(scene, camera);
+  shots[name] = renderer.domElement.toDataURL('image/png');
+}
+
+// 静置 2s（只跑弹簧，不跑剪辑）
+for (let i = 0; i < 120; i++) { vrm.update(DT); }
+const baseline = {};
+const baseQuat = {};
+for (const [label, boneName, centerName] of TRACK) {
+  baseline[label] = { offset: localOffset(boneByName[boneName], boneByName[centerName]) };
+  baseQuat[label] = boneByName[boneName].quaternion.clone();
+}
+const hips0 = worldPos(boneByName['mixamorigHips']);
+shot('t0');
+
+if (fadeSec > 0) action.fadeIn(fadeSec);
+action.play(); // 基线之后才开始播，采样 t=0 即剪辑开头
+const total = clip.duration * loops;
+const N = Math.round(total / DT);
+const samples = [];
+const midT = total * 0.25; // 第一圈中段（避开圈边界，圈边界姿态接近静止）
+let shotMid = false;
+for (let i = 0; i <= N; i++) {
+  const t = i * DT;
+  mixer.update(DT);
+  vrm.update(DT);
+  root.updateMatrixWorld(true);
+  const s = { t: +t.toFixed(3) };
+  for (const [label, boneName, centerName] of TRACK) {
+    const bone = boneByName[boneName];
+    const actual = worldPos(bone);
+    const pred = rigidPredicted(boneByName[centerName], baseline[label].offset);
+    const rotDeg = +(2 * Math.acos(Math.min(1, Math.abs(bone.quaternion.dot(baseQuat[label])))) * 180 / Math.PI).toFixed(2);
+    let minClear = Infinity, nearest = '';
+    for (const c of colliderNodes) {
+      const d = actual.distanceTo(worldPos(c.node)) - c.r;
+      if (d < minClear) { minClear = d; nearest = c.name; }
+    }
+    s[label] = { lag: +actual.distanceTo(pred).toFixed(4), rot: rotDeg, minClear: +minClear.toFixed(4), nearest };
+  }
+  const hips = worldPos(boneByName['mixamorigHips']);
+  s.hipsY = +hips.y.toFixed(4);
+  s.hipsDY = +(hips.y - hips0.y).toFixed(4);
+  samples.push(s);
+  if (!shotMid && t >= midT) { shot('tmid'); shotMid = true; }
+}
+// 动作结束帧（末姿态），再静置 1s：mixer 停后绑定恢复到 T-pose，
+// 静置帧用来看弹簧从动作姿态回落的情况。
+shot('tend');
+for (let i = 0; i < 60; i++) { mixer.update(DT); vrm.update(DT); }
+shot('tsettle');
+root.updateMatrixWorld(true);
+
+const at = (label, t) => {
+  let best = null;
+  for (const s of samples) { if (!best || Math.abs(s.t - t) < Math.abs(best.t - t)) best = s; }
+  return best[label];
+};
+const summary = { clip: srcClip.name, duration: +clip.duration.toFixed(2), loops };
+for (const [label] of TRACK) {
+  const lags = samples.map((s) => s[label].lag);
+  const rots = samples.map((s) => s[label].rot);
+  const clears = samples.map((s) => s[label].minClear);
+  summary[label] = {
+    maxLag: +Math.max(...lags).toFixed(4),
+    maxRotDeg: +Math.max(...rots).toFixed(2),
+    rotAtEnd: +at(label, total).rot.toFixed(2),
+    rotAtEndPlus1s: 'see tend shot',
+    minClearance: +Math.min(...clears).toFixed(4),
+  };
+}
+const hipsYs = samples.map((s) => s.hipsDY);
+summary.hipsDY = { min: +Math.min(...hipsYs).toFixed(4), max: +Math.max(...hipsYs).toFixed(4) };
+window.__motionResult = { samples, summary, dt: DT, shots };
+console.log('[action] DONE', JSON.stringify(summary));
+renderer.render(scene, camera);
+window.__previewReady = true;
+window.__motionReady = true;
+</script>
+</body>
+</html>
