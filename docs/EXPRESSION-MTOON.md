@@ -103,16 +103,67 @@
   再给发骨/裙骨挂弹簧骨 + 碰撞体（胸/髋球形碰撞），最后逐角色调 stiffness/gravity/drag。
   弹簧骨是任务 11 的后续项，不应在本轮强行交付。
 
-## 4. 下一步（按顺序）
+## 4. 下一步（按顺序）—— 2026-12-10 更新：网格分割与 blink/aa 已完成
 
-1. **网格分割**（前置，解开真表情 + 弹簧骨）：眼/眉/口、头发、裙摆从单网格分离；
-   方案可选：Blender 里按 UV/顶点组手工分 + 补权重，或换用带分割能力的生成管线。
-   成本：0 Tripo 积分（本地 Blender 工作），但工作量大、需逐角色验证裙摆权重。
-2. 在分割后的网格上做 blink morph（眼睑缩放/闭合）与口型 morph（aa/ih/ou/ee/oh），
-   再导出 VRM 验证表情驱动。
-3. 发骨/裙骨弹簧骨 + 碰撞体，调参后验证。
-4. 把表情/弹簧骨做进 MVP 流水线：rigged GLB → skirt_fix3 → 分割 → VRM 导出
-   （MToon + 表情 + 弹簧骨）→ 预览器验证。
+1. **网格分割（已完成，见第 5 节）**：`segmented.glb`（6 个 primitive），渲染与原模型
+   像素完全相同，裙摆无退化。
+2. **blink / aa morph（已完成，见第 5 节）**：`segmented-mtoon.vrm` 已导出并在预览器
+   实测验证通过（blink 眼部 2,158 px 变化，aa 嘴+下颌 249 px 变化）。
+3. 发骨/裙骨弹簧骨 + 碰撞体，调参后验证（评估见第 5 节：本次不做，留到下一步独立任务）。
+4. 把分割 + 表情合进 kit（`~/workspace/charakuru-study/kit/`）并推送到 `wzdmn/vrm-forge`；
+   考虑把 `segmented-mtoon.vrm` 设为 MVP 默认（静止渲染与现默认像素完全相同，且多了
+   blink/aa；需主代理/用户确认后执行）。
+5. 其余口型 ih/ou/ee/oh：同 morph_export.py 的方法扩展（嘴 patch 形状不同），
+   与弹簧骨一起排期。**（已完成，见第 6 节：ih 76 px、ou 34 px、ee 77 px、oh 176 px，
+   产物 `segmented-mtoon-v2.vrm`，6 个 morph。）**
+
+## 5. 网格分割 + 真眨眼/口型 — 完成（2026-12-10，任务二）
+
+第 2 节的硬限制已被网格分割解除。详见
+`mvp/work/segmentation/SEGMENTATION.md`（方案、区域定义、验证数字、弹簧骨评估）。
+
+- **分割**：`segmented.glb`（3.64 MB，6 个 primitive：eyeA/eyeB/mouth/hair/skirt/body），
+  19,110 个三角形逐三角形一致，位置/权重误差 0.00；正/背/侧/特写渲染与修复版 GLB
+  像素完全相同（mean abs diff 0.0）。
+- **blink**：`preset.blink -> blink`（index 0），438 个顶点移动，最大 |dy|=0.0071；
+  预览器实测眼部 2,158 px 变化，截图可见双眼闭成细缝。
+- **aa**：`preset.aa -> aa`（index 1），嘴 patch + 下颌分量，82 个顶点移动，
+  最大 |dy|=0.0094；预览器实测嘴+下颌 249 px 变化，截图可见嘴张开。
+- **裙摆无退化**：分割 VRM 裙摆半径 0.109/0.142（与 MToon VRM 完全一致）；
+  与原 MToon VRM 蒙皮位置最近邻距离双向 max 0.0；静止渲染像素完全相同。
+- **弹簧骨本次不做**：裙摆高风险（权重转移会动 fix3 成果且无碰撞体会穿腿）、
+  发骨中风险、验证需多帧运动截图；分割已备好前提（独立网格），下一步独立任务做。
+- 产物：`mvp/work/segmentation/segmented.glb`、`segmented-mtoon.vrm`（2.23 MB）、
+  `segmented-morph.blend`、`morph_export.py`、`split.py`、`verify.py`。
+- 任务 11 状态：MToon 完成；blink/aa 完成并验证通过；弹簧骨未做（评估结论见上）。
+  任务 11 仍不标 done（弹簧骨 + 其余口型待做）。
+
+## 6. 其余口型 ih/ou/ee/oh — 完成（2026-12-10）
+
+`morph_export_v2.py`（`morph_export.py` 的扩展，blink/aa 参数未动）在
+`segmented-mtoon-v2.vrm` 里加了 4 个口型 shape key，与 blink/aa 共 6 个 morph。
+详见 `mvp/work/segmentation/SEGMENTATION.md` §8.6（参数表、调参迭代、验证数字）。
+
+- **ih**：嘴角横拉 0.008 + 微张 0.005 + 下颌 0.005，82 顶点，最大 |d|=0.0077；
+  预览器实测 1024 特写 **76 px** 变化（嘴区 x448–514, y530–584），嘴外 0。
+- **ou**：嘴唇前凸 0.012 + 收窄 0.7/0.5 + 下颌 0.003，82 顶点，最大 |d|=0.0116；
+  实测 **34 px**（x448–508, y535–582），嘴外 0。**四者中最弱**：画上去的细嘴线
+  决定了前噘在静态截图里天生弱，三轮加强（收窄 0.35→0.5→0.7）收益递减
+  （25→28→34 px），再加只会失真；已接受，动态 0→1 播放时比静态差分更易读。
+- **ee**：嘴角横拉 0.009 + 微张 0.004 + 下颌 0.005，82 顶点，最大 |d|=0.0087；
+  实测 **77 px**（x448–514, y530–584），嘴外 0。
+- **oh**：张成圆形（纵向 0.007 + 收窄 0.25 + 前凸 0.002 + 下颌 0.008），82 顶点，
+  最大 |d|=0.0075；实测 **176 px**（x449–523, y531–597），嘴外 0。
+- **校准**：同套流程复测 blink 2,280 px、aa 253 px，与 v1 报告（2,158 / 249）基本一致。
+- **静止一致**：v2 基线 vs v1 基线、vs 原 MToon VRM 基线，平均绝对差均为 0.0。
+- **裙摆无退化**：半径 0.109/0.142，与 v1 和原 MToon VRM 完全一致。
+- **VRM JSON**：6 个 morph target，`blink->0, aa->1, ih->2, ou->3, ee->4, oh->5`
+ （node 65，weight 1.0），52 人形骨，lookAt bone，MToon 参数与 v1 逐项相同。
+- 产物：`mvp/work/segmentation/segmented-mtoon-v2.vrm`（3.44 MB，
+  md5 `b94f1941a8f6fa84a2f911ff29b40511`）、`segmented-morph-v2.blend`、
+  `morph_export_v2.py`。v1 文件与 `mvp/data/models/char-run-01.vrm` 均未动。
+- 任务 11 状态更新：口型六个预设（blink/aa/ih/ou/ee/oh）已全部完成并验证；
+  只剩弹簧骨未做。
 
 ## 附：本轮改动的文件
 
