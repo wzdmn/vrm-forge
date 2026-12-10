@@ -34,6 +34,17 @@ blender -b --python tools/segmentation/spring_bones.py -- \
 
 依赖：Python 3.10+、`numpy`、`Pillow`（`pip install numpy Pillow`）。
 
+## 参数化版（run-02/03/04，2026-12-10）
+
+`split_gen.py` / `morph_export_gen.py` / `spring_bones_gen.py` 是同一流程的
+参数化版：脸部中心与半径、发色盒、裙摆规则、发链/裙骨坐标全部由各角色的
+JSON 参数文件给出，不再硬编码 run-01 的数字。用 `split_gen.py <params.json>`
+代替第 1 步；morph 与 spring 脚本同样读 JSON（`segmented_glb` / `out_vrm`
+等字段）。手臂 −90° 修正已 baked 进 `morph_export_gen.py` 与
+`spring_bones_gen.py`。run-02（Q 版）、run-03（厚涂长外套）、run-04（银发
+剑客）均已用这套脚本出 VRM 并四面验证通过；run-03 的长外套 T-pose 外张是
+fix3 的已知极限（见 `docs/VRM-SKIRT-FIX.md`），不要用权重编辑硬修。
+
 ## 怎么做到的
 
 - **定位**：模型面朝 +X；脸是画在贴图上的（眼/眉/嘴没有独立几何），所以区域靠 3D 位置 + 法线 + 主骨骼权重 + 贴图颜色四者交叉判定。眼/嘴是椭圆区 + 距离上限；裙摆沿用 fix3 的规则（Y 0.34–0.64 带、核心权重 ≥0.10、半径 >0.07）。
