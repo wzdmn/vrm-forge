@@ -195,3 +195,18 @@ report = {
 }
 json.dump(report, open(REP, "w"), indent=1)
 print("report:", REP)
+
+# ---- checkpoint: split gate on the written segmented.glb ----
+# Import is guarded (missing checkpoints.py only warns); the validation
+# itself is NOT swallowed -- a crashing gate must fail loudly, and a
+# failing gate stops the pipeline via SystemExit from emit_or_exit.
+try:
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+    from checkpoints import validate_file, emit_or_exit
+    _HAVE_CKPT = True
+except Exception as _ckpt_err:
+    _HAVE_CKPT = False
+    print("CHECKPOINT split skipped (checkpoints.py unavailable):", _ckpt_err)
+if _HAVE_CKPT:
+    _ok, _m, _c = validate_file("split", OUT, ref=SRC, workdir=OUTDIR)
+    emit_or_exit("split", OUTDIR, _m, _c, source=OUT)
