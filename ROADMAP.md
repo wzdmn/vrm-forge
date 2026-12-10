@@ -15,6 +15,7 @@
 - **网格分割**：单网格已切成眼 / 嘴 / 头发 / 裙摆 / 身体六个部件，权重逐字复制，渲染像素完全相同，见 `docs/SEGMENTATION.md` 和 `tools/segmentation/`
 - **真眨眼 + 六个口型**：blink 和 aa / ih / ou / ee / oh 全部做成并验证通过（blink 眼部 2,158 px 变化，aa 嘴 + 下颌 249 px 变化，ih 76 px、ee 77 px、oh 176 px、ou 34 px 最弱已接受），见 `docs/EXPRESSION-MTOON.md`
 - **弹簧骨 + 碰撞体**：已完成并设为默认。双马尾各 4 节发骨、裙摆 6 根裙骨、身体 6 个球形碰撞体（编组 Body）；前俯 34° 定步长仿真发尾位移 0.031–0.034 m、裙骨转角 4.32°、回正后归零，全程无穿模；裙摆检查平均位移 0.0012（红线 0.003），fix3 未破坏；6 个 morph 全部保留。见 `docs/SPRING-BONES.md` 和 `tools/segmentation/spring_bones.py`
+- **多动作测试**：walk / run / jump 三个 Tripo 剪辑全部播通并验证通过（各 10 积分，共 30 积分）。walk 发尾 0.84°、裙骨 1.26°；jump 腾空 20 cm、发尾 6.57°；run 无淡入时开头 0.5 s 发尾甩到 157°（启动瞬态），加 0.3 s 淡入后降到 6.6°——播动作必须淡入。三个动作全程无穿模（最小间隙 0.0115 m），裙摆检查 PASS（0.0012），6 个 morph 全部保留。见 `docs/MULTI-ACTION.md` 和 `tools/multi-action/`
 
 ## 进行中
 
