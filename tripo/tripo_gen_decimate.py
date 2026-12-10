@@ -4,6 +4,13 @@ Generation: v3.1-20260211, texture standard. Decimate: v3.0, face_limit 20000, s
 Saves result.json in outdir, downloads both GLBs.
 """
 import json, mimetypes, os, sys, time, urllib.request, uuid
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
+try:
+    from checkpoints import validate_file, emit_or_exit
+    _HAVE_CKPT = True
+except Exception as _ckpt_err:  # checkpoints.py missing: warn, keep old behaviour
+    _HAVE_CKPT = False
+    print("checkpoints.py unavailable, skipping gates:", _ckpt_err)
 BASE = "https://openapi.tripo3d.com/v3"
 ALLOWED = ["openapi.tripo3d.com"]
 def _api_key():
@@ -171,6 +178,9 @@ def main():
         p=os.path.join(outdir, f"{gen_task}.glb")
         log["gen_glb_bytes"]=download(url, p); log["gen_glb"]=p
         print("downloaded gen:", p, log["gen_glb_bytes"])
+        if _HAVE_CKPT:
+            _ok, _m, _c = validate_file("generate", p, status=log.get("gen_status"))
+            emit_or_exit("generate", outdir, _m, _c, source=p)
     # decimate
     dec=post_json("/mesh/decimate", {"input": gen_task, "model": "v3.0", "face_limit": 20000, "smart_uv": True, "bake": True})
     log["decimate"]=dec
@@ -190,6 +200,9 @@ def main():
             p2=os.path.join(outdir, f"{dec_task}.glb")
             log["dec_glb_bytes"]=download(url2, p2); log["dec_glb"]=p2
             print("downloaded dec:", p2, log["dec_glb_bytes"])
+            if _HAVE_CKPT:
+                _ok, _m, _c = validate_file("decimate", p2)
+                emit_or_exit("decimate", outdir, _m, _c, source=p2)
         # rendered image
         ri=out2.get("rendered_image_url") or task2["data"].get("output",{}).get("rendered_image_url")
         if ri:
