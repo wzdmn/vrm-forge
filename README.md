@@ -39,8 +39,8 @@ bash scripts/check.sh
 ## 安装
 
 ```bash
-git clone <仓库地址>
-cd <仓库目录>
+git clone https://github.com/wzdmn/vrm-forge.git
+cd vrm-forge
 
 # 1. 装预览用的 three.js / three-vrm（只在 preview/ 里装，不污染全局）
 cd preview && npm install && cd ..
