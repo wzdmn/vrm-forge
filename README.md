@@ -1,0 +1,124 @@
+# 3D 角色制作工具包（本地版）
+
+一句话：**一张全身立绘 → 可用 VRM 角色**，在你自己的电脑上跑。
+
+上传一张正面全身立绘，工具包依次做：Tripo 单图生成 3D 模型 → 减面到约 2 万面 → 自动绑骨（65 关节 Mixamo 骨架）→ 待机动画 → 导出 VRM 1.0。生成过程在本地网页里排队、看进度、在线预览、下载成品。
+
+这是一个**本地工具包**，不是在线平台：模型生成调的是你自己的 Tripo 账号，费用由你的 Tripo 余额扣；不需要我们的服务器，也不用把图传给第三方平台。
+
+## 能做什么
+
+- 单图生成：全身立绘 → 带贴图的 3D 模型（Tripo v3.1，标准画质）
+- 减面：约 148 万面 → 约 1.9 万面，文件从 45 MB 降到约 2.7 MB，正面观感基本不变
+- 绑骨：65 关节 Mixamo 骨架，可接动画
+- 动画：待机 idle 动画（15.37 秒，195 通道）
+- VRM 导出：VRM 1.0，52 个人形骨骼，可在 VRChat / VRM 查看器里用
+- MToon 材质：默认导出的 VRM 已是 MToon（卡通渲染，带描边），不是标准 PBR；转换脚本在 `tools/export_vrm_mtoon.py`，做法和验证见 `docs/EXPRESSION-MTOON.md`
+- 在线预览：本地网页看 GLB / VRM，带动画播放、视线（头转 ±10°）和表情按钮
+- Agent 测试：Qwen 等国产大模型当流水线执行者，按 7 步提示词跑计划测试（不花 Tripo 积分）
+
+实测记录（2026-12-09～10）：4 张测试图全部成功，平均每角色约 5 分钟。
+
+## 需要什么
+
+| 东西 | 用途 | 怎么拿 |
+| --- | --- | --- |
+| Node.js 18+ | 跑本地服务 | https://nodejs.org |
+| Python 3.10+ | 调 Tripo API 的脚本 | 系统自带或 https://www.python.org |
+| Blender 4.x | VRM 导出（及表情/弹簧骨） | https://www.blender.org |
+| ffmpeg | 预览截图等（可选） | https://ffmpeg.org |
+| Tripo 国内站 API Key | 生成、减面、绑骨、动画都要扣它的积分 | https://developers.tripo3d.com 注册后在控制台创建 |
+| Qwen 百炼 API Key（可选） | 只在跑 Agent 测试时用 | https://bailian.console.aliyun.com 密钥管理里创建 |
+
+先跑一次检查脚本，它会告诉你缺什么：
+
+```bash
+bash scripts/check.sh
+```
+
+## 安装
+
+```bash
+git clone <仓库地址>
+cd <仓库目录>
+
+# 1. 装预览用的 three.js / three-vrm（只在 preview/ 里装，不污染全局）
+cd preview && npm install && cd ..
+
+# 2. 配 Key（只放环境变量，不要写进任何文件，更不要提交）
+export TRIPO_API_KEY=sk-...        # 必需
+export QWEN_API_KEY=sk-...         # 可选，只跑 Agent 测试时用
+```
+
+## 一次完整生成流程
+
+```bash
+# 启动本地服务（只监听 127.0.0.1，本机访问）
+node server/server.js
+# 打开 http://127.0.0.1:8932/
+```
+
+1. 在页面上传一张**正面全身立绘**：单人、正面、四肢分开、背景干净，见 `examples/README.md` 的立绘要求。
+2. 任务进入队列，依次跑生成（65 积分）→ 绑骨（25 积分），失败可重试，已成功的步骤不重跑、不重复扣费。
+3. 角色完成后在线预览 GLB / 动画 / VRM，确认后下载。
+4. VRM 导出在 Blender 里做（见 `docs/VRM-SKIRT-FIX.md` 的流程说明；导出后记得跑裙摆检查）。
+
+也可以只用命令行跑单步（都在 `tripo/` 下，用法见各文件头注释）：
+
+```bash
+# 只生成 + 减面（65 积分）
+python3 tripo/tripo_gen_decimate.py 立绘.png out/
+# 绑骨检查免费；加 --do-rig 才真正绑骨（25 积分）
+python3 tripo/tripo_rig.py <减面任务ID> out/ --do-rig
+# 待机动画（10 积分）
+python3 tripo/tripo_retarget.py <绑骨任务ID> out/ preset:idle
+# 查余额（免费）
+python3 tripo/tripo.py balance
+```
+
+## 成本说明（实测价）
+
+Tripo 国内站 1 积分 = 0.07 元：
+
+| 步骤 | 积分 | 约人民币 |
+| --- | --- | --- |
+| 单图生成 | 30 | 2.10 元 |
+| 减面到 2 万面 | 35 | 2.45 元 |
+| 绑骨 | 25 | 1.75 元 |
+| 待机动画 | 10 | 0.70 元 |
+| **单角色全套** | **100** | **约 7 元** |
+
+- 绑骨检查、查余额免费；失败的任务 Tripo 一般不扣费；重试只跑没成功的步骤。
+- Agent 测试（Qwen3.8-flash，4 步计划测试）约 8,918 token，按标价约 0.02 元/次，百炼新用户免费额度内实际 0 元，不花 Tripo 积分。
+
+## 已知限制
+
+- **单网格，无 morph**：Tripo 生成的是单个网格，没有表情变形目标，所以眨眼、口型（aa/ih/ou/ee/oh）目前做不了，需要网格分割后才能做（路线图里有）。
+- **表情**：视线（头转 ±10°）可用，四个方向验证过；真眨眼、口型（aa/ih/ou/ee/oh）做不了——单网格、0 个 morph、没有眼/眉/口骨骼，VRM 表情又不能绑骨骼，六个预设实测都是零变化。弹簧骨也没上（没有发骨/裙骨，动裙摆权重会破坏 fix3 修复）。都要等网格分割后才能做，见 `docs/EXPRESSION-MTOON.md`。
+- **MToon 材质**：已完成并设为默认（shade 0.8，描边 0.01），渲染和裙摆复查都通过；脸在 MToon 下比 PBR 暗一档，是卡通阴影风格本身。
+- **裙摆**：VRM 导出后裙摆曾横向张开，已用 fix3（核心权重规则，只改 272 个顶点）修好，见 `docs/VRM-SKIRT-FIX.md`；以后每个新角色导出后都要先跑裙摆检查。
+- **背面/侧面**：只验证了正面效果，背面和侧面质量尚未系统检查。
+- **本地服务**：只监听 127.0.0.1，重启电脑后要重新启动；数据存在 `data/*.json`，没有数据库。
+
+## 目录结构
+
+```text
+server/     本地服务：上传、任务队列、角色库、下载（Node 标准库，零依赖）
+public/     网页：角色库 + 3D 预览
+preview/    预览依赖（three.js + three-vrm，npm install 后才有 node_modules）
+tripo/      Tripo 调用脚本：生成、减面、绑骨、动画、查余额
+agent/      Agent 提示词 + 多步测试架子（Qwen / DeepSeek / Kimi）
+docs/       验证记录：裙摆修复、MToon 与表情
+tools/      Blender 工具脚本：VRM 转 MToon 导出
+examples/   立绘要求 + 成品角色的种子格式（仓库里不带模型文件）
+scripts/    check.sh 环境检查
+data/       运行时数据（本地生成，不进仓库）
+```
+
+## 许可证
+
+MIT，见 [LICENSE](LICENSE)。
+
+## 路线图
+
+见 [ROADMAP.md](ROADMAP.md)。
