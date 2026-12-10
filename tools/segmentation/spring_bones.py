@@ -1,19 +1,22 @@
 """Add spring bones + colliders to the segmented run-01 model and export VRM.
 
+ARM-FIX version of spring_bones.py: the input blend must come from
+morph_export_v3.py (arm fixed, model faces Blender -Y / glTF +Z). All
+hard-coded Blender coordinates are the v1 values rotated -90 deg about Z
+(x,y,z) -> (y,-x,z); glTF coords are recovered from rotated Blender coords as
+(-y, z, -x). Nothing else changed.
 Usage:
-  blender -b --python spring_bones.py -- <blend_in> <blend_out> <vrm_out> [skirt_transfer] [workdir]
-  workdir: directory holding pos.npy / tail_mask.npy / part_skirt_orig_idx.npy
-           (written by split.py); default is the directory of <blend_in>.
+  blender -b --python spring_bones_v2.py -- <blend_in> <blend_out> <vrm_out> [skirt_transfer]
   skirt_transfer: fraction of each skirt vert's weight moved to skirt bones (default 0.6)
 
 What it does (all on a COPY; the input blend is never modified):
 1. Map glTF tail-mask + skirt-part verts to Blender verts (nearest neighbour, tol 1e-3).
-2. Create 2 hair chains (4 bones each incl. tip, children of Head) along the measured tail
+2. Create 2 hair chains (3 bones each, children of Head) along the measured tail
    centroids, and 6 skirt bones (children of Hips) around the skirt.
 3. Transfer weights: tail verts -> chain bones only (piecewise-linear along the
    chain); skirt verts -> 60% to the two nearest skirt bones by angle, 40% kept
    on the original bones (fix3 weights preserved proportionally).
-4. VRM spring bone extension: 2 hair springs (center Head, 4 joints each incl. tip) + 6 skirt springs
+4. VRM spring bone extension: 2 hair springs (center Head) + 6 skirt springs
    (center Hips), one collider group "Body" (Hips/Spine/UpLegs/Arms spheres),
    referenced by every spring.
 5. Verify rest-pose evaluated positions are unchanged (max diff printed).
@@ -46,7 +49,7 @@ tail_mask = np.load(f"{SEG}/tail_mask.npy")
 skirt_idx = np.load(f"{SEG}/part_skirt_orig_idx.npy")
 verts = mesh.data.vertices
 bco = np.array([tuple(v.co) for v in verts], dtype=np.float64)  # Blender (x,y,z)
-gco = np.stack([bco[:, 0], bco[:, 2], -bco[:, 1]], axis=1)       # -> glTF (x,y,z)
+gco = np.stack([-bco[:, 1], bco[:, 2], -bco[:, 0]], axis=1)      # -> orig glTF (x,y,z); input blend is arm-fixed (rotated -90 deg about Z)
 
 def map_gltf_to_blender(gltf_idx):
     """Return sorted list of Blender vertex indices within 1e-3 of any glTF vert."""
@@ -74,20 +77,20 @@ before = evaluated_positions()
 # ---------- create bones ----------
 # Blender coords (x, y, z), z = up. Chains from measured tail centroids.
 CHAINS = {
-    "HairR": [((0.007, -0.102, 0.846), (-0.031, -0.131, 0.743)),
-              ((-0.031, -0.131, 0.743), (-0.073, -0.188, 0.641)),
-              ((-0.073, -0.188, 0.641), (-0.109, -0.151, 0.575))],
-    "HairL": [((-0.005, 0.107, 0.842), (-0.027, 0.127, 0.750)),
-              ((-0.027, 0.127, 0.750), (-0.073, 0.188, 0.640)),
-              ((-0.073, 0.188, 0.640), (-0.110, 0.152, 0.576))],
+    "HairR": [((-0.102, -0.007, 0.846), (-0.131, 0.031, 0.743)),
+              ((-0.131, 0.031, 0.743), (-0.188, 0.073, 0.641)),
+              ((-0.188, 0.073, 0.641), (-0.151, 0.109, 0.575))],
+    "HairL": [((0.107, 0.005, 0.842), (0.127, 0.027, 0.750)),
+              ((0.127, 0.027, 0.750), (0.188, 0.073, 0.640)),
+              ((0.188, 0.073, 0.640), (0.152, 0.110, 0.576))],
 }
 # skirt bones: glTF angle -> Blender offset (r*cos, -r*sin); head r=0.085 z=0.60, tail r=0.105 z=0.40
 SKIRT_BONES = []
 for name, deg in [("SkirtFront", 0), ("SkirtFrontR", 60), ("SkirtBackR", 120),
                   ("SkirtBack", 180), ("SkirtBackL", 240), ("SkirtFrontL", 300)]:
     th = math.radians(deg)
-    hx, hy = 0.045 + 0.085 * math.cos(th), 0.002 - 0.085 * math.sin(th)
-    tx, ty = 0.045 + 0.105 * math.cos(th), 0.002 - 0.105 * math.sin(th)
+    hx, hy = 0.002 - 0.085 * math.sin(th), -(0.045 + 0.085 * math.cos(th))
+    tx, ty = 0.002 - 0.105 * math.sin(th), -(0.045 + 0.105 * math.cos(th))
     SKIRT_BONES.append((name, (hx, hy, 0.60), (tx, ty, 0.40), deg))
 
 bpy.ops.object.mode_set(mode='EDIT')
@@ -193,7 +196,7 @@ for chain, segs in CHAINS.items():
 n_hair = {"HairR": 0, "HairL": 0}
 for vi in tail_bl:
     co = tuple(bco[vi])
-    chain = "HairR" if co[1] < 0 else "HairL"
+    chain = "HairR" if co[0] < 0 else "HairL"  # arm-fixed frame: HairR at x<0
     s = polyline_param(hair_points[chain], co)
     ws = chain_weights(s)
     set_weights(vi, {f"{chain}{i + 1}": ws[i] for i in range(3)})
