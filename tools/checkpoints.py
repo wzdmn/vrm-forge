@@ -1,0 +1,748 @@
+#!/usr/bin/env python3
+"""Per-step checkpoints for the vrm-forge pipeline (0 Tripo credits).
+
+Every pipeline step ends by writing a ``check.json`` next to its product and
+failing loudly if any gate fails, so a bad product never flows downstream
+unnoticed. Gates are numeric and come from run-01 measurements (2026-12-09/10):
+
+    generate  task success; original model > 100,000 faces; has textures
+    decimate  15,000-25,000 faces; 8,000-20,000 verts; file < 10 MB
+    rig       65 joints; faces equal to the decimated model; rig-check riggable
+    fix3      raw positions untouched; weights changed on skirt-band verts
+              only (run-01: 272, all core weight >= 0.10); radius mean
+              0.09-0.12, max 0.12-0.16. NOTE: the <= 0.003 displacement is
+              verified downstream (morph/spring/export skirt recheck, VRM vs
+              fixed GLB), because at bind pose skinning is weight-invariant:
+              a fixed GLB and its rigged input have identical skinned rest
+              positions (0.0000) by construction, so a displacement check
+              here would pass vacuously and catch nothing.
+    split     6 parts; face sum equals input; position/weight error 0; joints identical
+    morph     6 morph targets; 52 humanoid bones; MToon; arms sideways
+              (LeftArm +X / RightArm -X relative to the shoulder line, cos >= 0.98);
+              elbow symmetry <= 0.03 m; skirt recheck <= 0.003
+    spring    8 springs; 6 colliders; 1 group with 6 refs; rest-pose diff <= 1e-6;
+              6 morphs kept; skirt recheck <= 0.003
+    export    VRM 1.0; 52 humanoid bones; 6 morphs; 8 springs; 6 colliders;
+              arms sideways; file < 10 MB; skirt final check <= 0.003
+
+Two ways to use it:
+
+1.  In-step hook (what the pipeline scripts do): after a step produces its
+    output, call :func:`validate_file` on it and :func:`emit_or_exit` to write
+    ``<workdir>/check-<step>.json`` and stop the pipeline on failure
+    (one file per step, so split/morph/spring sharing a workdir do not
+    overwrite each other)::
+
+        from checkpoints import validate_file, emit_or_exit
+        ok, metrics, checks = validate_file("decimate", dec_glb, ref=gen_glb)
+        emit_or_exit("decimate", outdir, metrics, checks, source=dec_glb)
+
+2.  Standalone re-check of an existing product (no Tripo, no Blender)::
+
+        python3 tools/checkpoints.py validate <step> <file>
+            [--ref <reference file>] [--workdir <dir>] [--status <task status>]
+            [--rig-check <rig-check result json>]
+
+    ``--ref`` is the previous step's product: decimated GLB for rig, rigged
+    GLB for fix3/split, fixed rigged GLB for morph/spring/export skirt
+    rechecks. ``--workdir`` (split only) holds the ``part_*_orig_idx.npy``
+    files split.py wrote. ``--status`` (generate only) is the Tripo task
+    status, e.g. ``success``.
+
+The skirt recheck compares a candidate VRM's skinned rest positions against
+the fixed rigged GLB by nearest neighbour. Arm-fixed VRMs face glTF +Z while
+the GLB faces +X, so the candidate is rotated +90 deg about Y
+``(x, y, z) -> (z, y, -x)`` back into the GLB frame first, detected from the
+Head joint's world +Y axis. Without this rotation an arm-fixed VRM
+false-fails at ~0.028 (a frame artifact, not a skirt defect).
+"""
+import hashlib
+import json
+import math
+import os
+import struct
+import sys
+import time
+
+import numpy as np
+
+STEPS = ["generate", "decimate", "rig", "fix3", "split", "morph", "spring", "export"]
+
+# ---------------------------------------------------------------------------
+# glTF / GLB reading (patterns shared with tools/segmentation/verify.py and
+# tools/multi-action/skirt_check_nn.py)
+# ---------------------------------------------------------------------------
+
+COMP = {5120: ("b", 1), 5121: ("B", 1), 5122: ("h", 2), 5123: ("H", 2),
+        5125: ("I", 4), 5126: ("f", 4)}
+NCOMP = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
+
+
+def load_glb(path):
+    """Return (gltf json, bin chunk bytes) for a .glb / .vrm file."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if data[:4] != b"glTF":
+        raise ValueError(f"{path}: not a GLB file")
+    clen, _ = struct.unpack("<II", data[12:20])
+    js = json.loads(data[20:20 + clen])
+    off = 20 + clen
+    blen, _ = struct.unpack("<II", data[off:off + 8])
+    return js, data[off + 8:off + 8 + blen]
+
+
+def accessor(js, buf, idx):
+    a = js["accessors"][idx]
+    bv = js["bufferViews"][a["bufferView"]]
+    comp, size = COMP[a["componentType"]]
+    n = NCOMP[a["type"]]
+    stride = bv.get("byteStride", size * n)
+    start = bv.get("byteOffset", 0) + a.get("byteOffset", 0)
+    out = np.empty((a["count"], n), dtype=np.float64)
+    for i in range(a["count"]):
+        out[i] = struct.unpack_from("<" + comp * n, buf, start + i * stride)
+    return out
+
+
+def glb_stats(path):
+    """Face/vert/primitive/joint/texture counts + file size for a GLB/VRM."""
+    js, _ = load_glb(path)
+    faces = verts = prims = 0
+    for m in js.get("meshes", []):
+        for pr in m["primitives"]:
+            prims += 1
+            faces += js["accessors"][pr["indices"]]["count"] // 3
+            verts += js["accessors"][pr["attributes"]["POSITION"]]["count"]
+    skins = js.get("skins", [])
+    joints = len(skins[0]["joints"]) if skins else 0
+    return {
+        "faces": int(faces),
+        "verts": int(verts),
+        "primitives": int(prims),
+        "joints": int(joints),
+        "textures": len(js.get("textures", [])),
+        "images": len(js.get("images", [])),
+        "size_mb": round(os.path.getsize(path) / 1e6, 2),
+    }
+
+
+def quat_to_mat(q):
+    x, y, z, w = q
+    return np.array([
+        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+
+
+def node_local(node):
+    if "matrix" in node:
+        return np.array(node["matrix"], dtype=float).reshape(4, 4).T
+    M = np.eye(4)
+    M[:3, :3] = quat_to_mat(node.get("rotation", [0, 0, 0, 1]))
+    M[:3, 3] = node.get("translation", [0, 0, 0])
+    s = node.get("scale", [1, 1, 1])
+    M[:3, :3] = M[:3, :3] @ np.diag(s)
+    return M
+
+
+def node_worlds(js):
+    """World matrix per node index (glTF coords)."""
+    nodes = js["nodes"]
+    parent = {}
+    for i, n in enumerate(nodes):
+        for c in n.get("children", []):
+            parent[c] = i
+    world = {}
+
+    def wmat(i):
+        if i in world:
+            return world[i]
+        M = node_local(nodes[i])
+        if i in parent:
+            M = wmat(parent[i]) @ M
+        world[i] = M
+        return M
+
+    for i in range(len(nodes)):
+        wmat(i)
+    return world
+
+
+def skinned_positions(path):
+    """Linear-blend-skinned rest pose for ALL primitives.
+
+    Returns (skinned, raw, joints, weights, joint_names, joint_world_mats).
+    """
+    js, buf = load_glb(path)
+    world = node_worlds(js)
+    skin = js["skins"][0]
+    ibm = accessor(js, buf, skin["inverseBindMatrices"]).reshape(-1, 4, 4)
+    ibm = np.transpose(ibm, (0, 2, 1))
+    joint_nodes = skin["joints"]
+    world_arr = np.array([world[j] for j in joint_nodes])
+    all_pos, all_skin, all_j, all_w = [], [], [], []
+    for prim in js["meshes"][0]["primitives"]:
+        pos = accessor(js, buf, prim["attributes"]["POSITION"])
+        joints = accessor(js, buf, prim["attributes"]["JOINTS_0"]).astype(int)
+        weights = accessor(js, buf, prim["attributes"]["WEIGHTS_0"])
+        n = len(pos)
+        out = np.zeros((n, 3))
+        for k in range(4):
+            j = joints[:, k]
+            w = weights[:, k]
+            m = np.einsum("nij,njk->nik", world_arr[j], ibm[j])
+            p = np.einsum("nij,nj->ni", m[:, :3, :3], pos) + m[:, :3, 3]
+            out += w[:, None] * p
+        all_pos.append(pos)
+        all_skin.append(out)
+        all_j.append(joints)
+        all_w.append(weights)
+    return (np.concatenate(all_skin), np.concatenate(all_pos),
+            np.concatenate(all_j), np.concatenate(all_w),
+            [js["nodes"][j].get("name", "") for j in joint_nodes],
+            world_arr)
+
+
+HIP_NAMES = {"mixamorig:Hips", "mixamorig:LeftUpLeg", "mixamorig:RightUpLeg"}
+
+
+def skirt_mask(pos, joints, weights, joint_names):
+    """Skirt-band verts: y in (0.38, 0.60), radius > 0.07, dominant joint in
+    Hips/UpLegs. Same rule as tools/multi-action/skirt_check_nn.py."""
+    r = np.sqrt(pos[:, 0] ** 2 + pos[:, 2] ** 2)
+
+    def main_joint(i):
+        return joint_names[joints[i][int(np.argmax(weights[i]))]]
+
+    return np.array([(pos[i, 1] > 0.38) and (pos[i, 1] < 0.60)
+                     and (r[i] > 0.07) and (main_joint(i) in HIP_NAMES)
+                     for i in range(len(pos))])
+
+
+def to_glb_frame(p):
+    """Rotate +90 deg about Y: (x, y, z) -> (z, y, -x).
+
+    Arm-fixed VRMs face glTF +Z; the GLB frame faces +X. Verified against
+    kit/tools/multi-action/skirt_check_nn.py and
+    mvp/work/armfix/skirt_check_v3.py (both use this exact rotation).
+    """
+    return np.stack([p[:, 2], p[:, 1], -p[:, 0]], axis=1)
+
+
+def nn_stats(ref_pos, cand_pos, mask):
+    """Nearest-neighbour distances from masked ref verts to candidate verts."""
+    ref = ref_pos[mask]
+    best = np.full(len(ref), np.inf)
+    nn_idx = np.zeros(len(ref), dtype=int)
+    for s in range(0, len(cand_pos), 2000):
+        chunk = cand_pos[s:s + 2000]
+        d2 = ((ref[:, None, :] - chunk[None, :, :]) ** 2).sum(axis=2)
+        m = d2.argmin(axis=1)
+        upd = d2.min(axis=1) < best
+        nn_idx[upd] = m[upd] + s
+        best = np.minimum(best, d2.min(axis=1))
+    return np.sqrt(best), nn_idx
+
+
+def skirt_recheck(cand_path, ref_fixed_glb):
+    """Skirt check of a candidate VRM/GLB against the fixed rigged GLB.
+
+    Returns dict with mean/max displacement and candidate skirt radius
+    mean/max. Red line (fix3 diag3): mean displacement <= 0.003.
+    """
+    gp_skin, gp, gj, gw, gjn, _ = skinned_positions(ref_fixed_glb)
+    mask = skirt_mask(gp, gj, gw, gjn)
+    cp_skin, _, _, _, cjn, world_arr = skinned_positions(cand_path)
+    # Facing detection: the Head joint's world +Y axis tilts toward the face.
+    # Arm-fixed VRMs face +Z (rotate back into the GLB frame before
+    # matching); older VRMs / the GLB face +X (no rotation).
+    hi = cjn.index("mixamorig:Head")
+    hy = world_arr[hi][:3, 1]
+    if abs(hy[2]) > abs(hy[0]) and hy[2] > 0:
+        cp_skin = to_glb_frame(cp_skin)
+    d, nn_idx = nn_stats(gp_skin, cp_skin, mask)
+    rr = np.sqrt(cp_skin[nn_idx, 0] ** 2 + cp_skin[nn_idx, 2] ** 2)
+    return {
+        "skirt_verts": int(mask.sum()),
+        "skirt_mean_disp": round(float(d.mean()), 4),
+        "skirt_max_disp": round(float(d.max()), 4),
+        "skirt_radius_mean": round(float(rr.mean()), 3),
+        "skirt_radius_max": round(float(rr.max()), 3),
+    }
+
+
+def vrm_analysis(path):
+    """VRM 1.0 JSON facts + arm geometry from node world matrices.
+
+    Arm direction: each arm bone's local +Y axis in world space (glTF).
+    The shoulder line (RightShoulder -> LeftShoulder) defines the model's
+    left; a correct T-pose has LeftArm ~ +left and RightArm ~ -left.
+    Elbow symmetry: elbow offsets along the shoulder line, left vs right.
+    """
+    js, _ = load_glb(path)
+    ext = js.get("extensions", {})
+    vrm = ext.get("VRMC_vrm", {})
+    hb = vrm.get("humanoid", {}).get("humanBones", {})
+    prims = js["meshes"][0]["primitives"]
+    targets = [len(p.get("targets", [])) for p in prims]
+    mtoon = sum(1 for m in js.get("materials", [])
+                if "VRMC_materials_mtoon" in m.get("extensions", {}))
+    sb = ext.get("VRMC_springBone", {})
+    world = node_worlds(js)
+    skin = js["skins"][0]
+    jn = [js["nodes"][j].get("name", "") for j in skin["joints"]]
+
+    def jw(name):
+        return world[skin["joints"][jn.index(name)]]
+
+    la = jw("mixamorig:LeftArm")[:3, 1]
+    la = la / np.linalg.norm(la)
+    ra = jw("mixamorig:RightArm")[:3, 1]
+    ra = ra / np.linalg.norm(ra)
+    ls = jw("mixamorig:LeftShoulder")[:3, 3]
+    rs = jw("mixamorig:RightShoulder")[:3, 3]
+    le = jw("mixamorig:LeftForeArm")[:3, 3]
+    re = jw("mixamorig:RightForeArm")[:3, 3]
+    left_dir = ls - rs
+    left_dir = left_dir / np.linalg.norm(left_dir)
+    elbow_l = float((le - ls) @ left_dir)
+    elbow_r = float((re - rs) @ left_dir)
+    presets = sorted(vrm.get("expressions", {}).get("preset", {}).keys())
+    return {
+        "spec_version": vrm.get("specVersion"),
+        "human_bones": len(hb),
+        "morph_targets": targets,
+        "morph_targets_min": min(targets) if targets else 0,
+        "mtoon_materials": mtoon,
+        "springs": len(sb.get("springs", [])),
+        "spring_joints": [len(s.get("joints", [])) for s in sb.get("springs", [])],
+        "colliders": len(sb.get("colliders", [])),
+        "collider_groups": [(g.get("name"), len(g.get("colliders", [])))
+                            for g in sb.get("colliderGroups", [])],
+        "arm_cos_left": round(float(la @ left_dir), 3),
+        "arm_cos_right": round(float(ra @ (-left_dir)), 3),
+        "elbow_offset_left": round(elbow_l, 3),
+        "elbow_offset_right": round(elbow_r, 3),
+        "elbow_sym_diff": round(abs(elbow_l + elbow_r), 3),
+        "expr_presets": presets,
+        "size_mb": round(os.path.getsize(path) / 1e6, 2),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Gates: each returns (metrics dict, checks list of {name, passed, detail})
+# ---------------------------------------------------------------------------
+
+def _check(name, passed, detail):
+    return {"name": name, "passed": bool(passed), "detail": str(detail)}
+
+
+def check_generate(path, status=None):
+    st = glb_stats(path)
+    checks = []
+    if status is not None:
+        checks.append(_check("task success", status == "success",
+                             f"status={status}"))
+    checks.append(_check("faces > 100,000", st["faces"] > 100000,
+                         f"faces={st['faces']:,}"))
+    checks.append(_check("has textures", st["textures"] >= 1,
+                         f"textures={st['textures']}"))
+    return st, checks
+
+
+def check_decimate(path):
+    st = glb_stats(path)
+    checks = [
+        _check("faces 15,000-25,000", 15000 <= st["faces"] <= 25000,
+               f"faces={st['faces']:,}"),
+        _check("verts 8,000-20,000", 8000 <= st["verts"] <= 20000,
+               f"verts={st['verts']:,}"),
+        _check("file < 10 MB", st["size_mb"] < 10, f"size={st['size_mb']} MB"),
+    ]
+    return st, checks
+
+
+def check_rig(path, ref=None, rig_check=None):
+    st = glb_stats(path)
+    checks = [_check("joints == 65", st["joints"] == 65,
+                     f"joints={st['joints']}")]
+    if ref is not None:
+        rst = glb_stats(ref)
+        checks.append(_check("faces == decimated", st["faces"] == rst["faces"],
+                             f"rigged={st['faces']:,} decimated={rst['faces']:,}"))
+        st["ref_faces"] = rst["faces"]
+    if rig_check is not None:
+        data = rig_check.get("data", {}) if isinstance(rig_check, dict) else {}
+        riggable = (data.get("riggable") is True
+                    or data.get("rig_type") in ("biped", "quadruped")
+                    or data.get("output", {}).get("riggable") is True)
+        checks.append(_check("rig-check riggable", riggable,
+                             f"rig_type={data.get('rig_type')}"))
+    else:
+        checks.append({"name": "rig-check riggable", "passed": None,
+                       "detail": "skipped: no --rig-check result given; "
+                                 "poll the rig-check task to confirm"})
+    return st, checks
+
+
+CORE_JOINTS = {"mixamorig:Hips", "mixamorig:LeftUpLeg", "mixamorig:RightUpLeg",
+               "mixamorig:LeftLeg", "mixamorig:RightLeg", "mixamorig:Spine",
+               "mixamorig:Spine1", "mixamorig:Spine2"}
+
+
+def check_fix3(path, ref):
+    """Candidate fixed rigged GLB vs pre-fix rigged GLB (same vert order).
+
+    fix3 only edits weights (VRM-SKIRT-FIX.md: run-01 changed 272 verts, all
+    with Hips/leg/Spine core weight >= 0.10, positions untouched). At bind
+    pose skinning is weight-invariant, so skinned positions of the fixed and
+    rigged GLBs are identical (0.0000) by construction -- a displacement
+    check here would pass vacuously. The gate therefore checks what fix3
+    actually does: positions identical, weights changed on skirt-band verts
+    only, and the skirt radius sanity range. The <= 0.003 displacement is
+    verified downstream by the morph/spring/export skirt recheck (VRM vs
+    fixed GLB), where T-pose normalisation makes the weights matter.
+    """
+    if ref is None:
+        raise ValueError("fix3 needs --ref <pre-fix rigged GLB>")
+    cjs, cbuf = load_glb(path)
+    rjs, rbuf = load_glb(ref)
+    cprim = cjs["meshes"][0]["primitives"][0]
+    rprim = rjs["meshes"][0]["primitives"][0]
+    cpos = accessor(cjs, cbuf, cprim["attributes"]["POSITION"])
+    rpos = accessor(rjs, rbuf, rprim["attributes"]["POSITION"])
+    cw = accessor(cjs, cbuf, cprim["attributes"]["WEIGHTS_0"])
+    rw = accessor(rjs, rbuf, rprim["attributes"]["WEIGHTS_0"])
+    cj = accessor(cjs, cbuf, cprim["attributes"]["JOINTS_0"]).astype(int)
+    rj = accessor(rjs, rbuf, rprim["attributes"]["JOINTS_0"]).astype(int)
+    rjn = [rjs["nodes"][j].get("name", "") for j in rjs["skins"][0]["joints"]]
+    pos_diff = float(np.abs(cpos - rpos).max())
+    wdiff = np.abs(cw - rw).max(axis=1)
+    changed = np.where(wdiff > 1e-9)[0]
+    # changed verts must all be skirt-band verts with core weight >= 0.10
+    core_w = np.array([rw[i][[k for k in range(4)
+                               if rjn[int(rj[i][k])] in CORE_JOINTS]].sum()
+                       for i in changed]) if len(changed) else np.array([])
+    in_band = ((rpos[changed, 1] > 0.38) & (rpos[changed, 1] < 0.60)
+               if len(changed) else np.array([], dtype=bool))
+    rr = np.sqrt(cpos[:, 0] ** 2 + cpos[:, 2] ** 2)
+    mask = skirt_mask(rpos, rj, rw, rjn)
+    cst = glb_stats(path)
+    rst = glb_stats(ref)
+    metrics = {"faces": cst["faces"], "ref_faces": rst["faces"],
+               "max_pos_diff": pos_diff,
+               "weight_changed_verts": int(len(changed)),
+               "weight_changed_in_band": int(in_band.sum()) if len(changed) else 0,
+               "weight_changed_core_ok": int((core_w >= 0.10).sum()) if len(changed) else 0,
+               "skirt_radius_mean": round(float(rr[mask].mean()), 3),
+               "skirt_radius_max": round(float(rr[mask].max()), 3)}
+    checks = [
+        _check("faces unchanged", cst["faces"] == rst["faces"],
+               f"fixed={cst['faces']:,} rigged={rst['faces']:,}"),
+        _check("positions untouched", pos_diff == 0.0,
+               f"max pos diff={pos_diff:.2e}"),
+        _check("weights changed on 1-2000 verts", 1 <= len(changed) <= 2000,
+               f"changed={len(changed)} verts (run-01 fix3: 272)"),
+        _check("changed verts all in skirt band",
+               len(changed) > 0 and int(in_band.sum()) == len(changed),
+               f"in band {int(in_band.sum())}/{len(changed)}"),
+        _check("changed verts all core weight >= 0.10",
+               len(changed) > 0 and int((core_w >= 0.10).sum()) == len(changed),
+               f"core-ok {int((core_w >= 0.10).sum())}/{len(changed)}"),
+        _check("skirt radius mean 0.09-0.12",
+               0.09 <= rr[mask].mean() <= 0.12,
+               f"mean={rr[mask].mean():.3f}"),
+        _check("skirt radius max 0.12-0.16",
+               0.12 <= rr[mask].max() <= 0.16,
+               f"max={rr[mask].max():.3f}"),
+    ]
+    return metrics, checks
+
+
+def check_split(path, ref, workdir):
+    """Segmented GLB vs input rigged GLB; workdir holds part_*_orig_idx.npy."""
+    if ref is None:
+        raise ValueError("split needs --ref <input rigged GLB>")
+    if workdir is None:
+        raise ValueError("split needs --workdir <split output dir>")
+    sjs, sbuf = load_glb(path)
+    ojs, obuf = load_glb(ref)
+    oprim = ojs["meshes"][0]["primitives"][0]
+    opos = accessor(ojs, obuf, oprim["attributes"]["POSITION"])
+    ojoints = accessor(ojs, obuf, oprim["attributes"]["JOINTS_0"]).astype(int)
+    oweights = accessor(ojs, obuf, oprim["attributes"]["WEIGHTS_0"])
+    otris = accessor(ojs, obuf, oprim["indices"]).astype(int).reshape(-1, 3)
+    parts = ["eyeA", "eyeB", "mouth", "hair", "skirt", "body"]
+    max_pos_err = max_w_err = 0.0
+    joint_mismatch = 0
+    total_tris = 0
+    all_tris = []
+    for pi, name in enumerate(parts):
+        p = sjs["meshes"][0]["primitives"][pi]
+        sp = accessor(sjs, sbuf, p["attributes"]["POSITION"])
+        sj = accessor(sjs, sbuf, p["attributes"]["JOINTS_0"]).astype(int)
+        sw = accessor(sjs, sbuf, p["attributes"]["WEIGHTS_0"])
+        st = accessor(sjs, sbuf, p["indices"]).astype(int).reshape(-1, 3)
+        orig_idx = np.load(os.path.join(workdir, f"part_{name}_orig_idx.npy"))
+        if len(sp) != len(orig_idx):
+            raise ValueError(f"{name}: vert count {len(sp)} != orig_idx {len(orig_idx)}")
+        # Empty parts are legal (e.g. run-02 Q版 has no skirt: 0 tris);
+        # max() over an empty array raises, so guard it.
+        if len(sp):
+            max_pos_err = max(max_pos_err, float(np.abs(sp - opos[orig_idx]).max()))
+            max_w_err = max(max_w_err, float(np.abs(sw - oweights[orig_idx]).max()))
+            joint_mismatch += int((sj != ojoints[orig_idx]).sum())
+        total_tris += len(st)
+        all_tris.append(orig_idx[st])
+
+    def canon(t):
+        return set(map(tuple, np.sort(t, axis=1).tolist()))
+
+    tri_equal = canon(np.vstack(all_tris)) == canon(otris)
+    sst = glb_stats(path)
+    ost = glb_stats(ref)
+    metrics = {"parts": len(sjs["meshes"][0]["primitives"]),
+               "total_tris": int(total_tris), "ref_tris": int(len(otris)),
+               "max_pos_err": max_pos_err, "max_weight_err": max_w_err,
+               "joint_mismatches": int(joint_mismatch),
+               "triangle_multiset_equal": bool(tri_equal),
+               "faces": sst["faces"], "ref_faces": ost["faces"]}
+    checks = [
+        _check("6 parts", len(sjs["meshes"][0]["primitives"]) == 6,
+               f"primitives={len(sjs['meshes'][0]['primitives'])}"),
+        _check("face sum == input", total_tris == len(otris),
+               f"split={total_tris} input={len(otris)}"),
+        _check("triangle multiset equal", tri_equal, f"equal={tri_equal}"),
+        _check("position error 0", max_pos_err <= 1e-9,
+               f"max={max_pos_err:.2e}"),
+        _check("weight error 0", max_w_err <= 1e-9,
+               f"max={max_w_err:.2e}"),
+        _check("joints identical", joint_mismatch == 0,
+               f"mismatches={joint_mismatch}"),
+    ]
+    return metrics, checks
+
+
+def _arm_checks(m):
+    return [
+        _check("LeftArm sideways (cos >= 0.98)", m["arm_cos_left"] >= 0.98,
+               f"cos={m['arm_cos_left']}"),
+        _check("RightArm sideways (cos >= 0.98)", m["arm_cos_right"] >= 0.98,
+               f"cos={m['arm_cos_right']}"),
+        _check("elbow symmetry <= 0.03 m", m["elbow_sym_diff"] <= 0.03,
+               f"diff={m['elbow_sym_diff']} L={m['elbow_offset_left']} "
+               f"R={m['elbow_offset_right']}"),
+    ]
+
+
+def _skirt_recheck_check(metrics, ref):
+    """Append the skirt recheck (candidate VRM vs fixed rigged GLB)."""
+    if ref is None:
+        return {"name": "skirt recheck <= 0.003", "passed": None,
+                "detail": "skipped: no --ref <fixed rigged GLB> given"}
+    return None  # filled in by callers that run skirt_recheck
+
+
+def _morph_common(path, ref):
+    m = vrm_analysis(path)
+    checks = [
+        _check("VRM spec 1.0", m["spec_version"] == "1.0",
+               f"spec={m['spec_version']}"),
+        _check("humanoid bones == 52", m["human_bones"] == 52,
+               f"bones={m['human_bones']}"),
+        _check("morph targets == 6", m["morph_targets_min"] == 6
+               and len(set(m["morph_targets"])) == 1,
+               f"targets/prim={m['morph_targets']}"),
+        _check("MToon material", m["mtoon_materials"] >= 1,
+               f"mtoon_mats={m['mtoon_materials']}"),
+    ]
+    checks += _arm_checks(m)
+    return m, checks
+
+
+def check_morph(path, ref=None):
+    m, checks = _morph_common(path, ref)
+    need = {"blink", "aa", "ih", "ou", "ee", "oh"}
+    checks.append(_check("6 expressions bound", need <= set(m["expr_presets"]),
+                         f"presets={m['expr_presets']}"))
+    if ref is not None:
+        r = skirt_recheck(path, ref)
+        m.update(r)
+        checks.append(_check("skirt recheck <= 0.003",
+                             r["skirt_mean_disp"] <= 0.003,
+                             f"mean={r['skirt_mean_disp']} max={r['skirt_max_disp']} "
+                             f"radius={r['skirt_radius_mean']}/{r['skirt_radius_max']}"))
+    else:
+        checks.append(_skirt_recheck_check(m, ref))
+    return m, checks
+
+
+def check_spring(path, ref=None, rest_pose_max_diff=None):
+    m, checks = _morph_common(path, ref)
+    checks.append(_check("springs == 8", m["springs"] == 8,
+                         f"springs={m['springs']} joints={m['spring_joints']}"))
+    checks.append(_check("colliders == 6", m["colliders"] == 6,
+                         f"colliders={m['colliders']}"))
+    groups = m["collider_groups"]
+    checks.append(_check("1 collider group, 6 refs",
+                         len(groups) == 1 and groups[0][1] == 6,
+                         f"groups={groups}"))
+    if rest_pose_max_diff is not None:
+        m["rest_pose_max_diff"] = rest_pose_max_diff
+        checks.append(_check("rest-pose diff <= 1e-6",
+                             rest_pose_max_diff <= 1e-6,
+                             f"max diff={rest_pose_max_diff:.2e}"))
+    if ref is not None:
+        r = skirt_recheck(path, ref)
+        m.update(r)
+        checks.append(_check("skirt recheck <= 0.003",
+                             r["skirt_mean_disp"] <= 0.003,
+                             f"mean={r['skirt_mean_disp']} max={r['skirt_max_disp']} "
+                             f"radius={r['skirt_radius_mean']}/{r['skirt_radius_max']}"))
+    else:
+        checks.append(_skirt_recheck_check(m, ref))
+    return m, checks
+
+
+def check_export(path, ref=None):
+    m, checks = _morph_common(path, ref)
+    checks.append(_check("springs == 8", m["springs"] == 8,
+                         f"springs={m['springs']}"))
+    checks.append(_check("colliders == 6", m["colliders"] == 6,
+                         f"colliders={m['colliders']}"))
+    checks.append(_check("file < 10 MB", m["size_mb"] < 10,
+                         f"size={m['size_mb']} MB"))
+    if ref is not None:
+        r = skirt_recheck(path, ref)
+        m.update(r)
+        checks.append(_check("skirt final <= 0.003",
+                             r["skirt_mean_disp"] <= 0.003,
+                             f"mean={r['skirt_mean_disp']} max={r['skirt_max_disp']} "
+                             f"radius={r['skirt_radius_mean']}/{r['skirt_radius_max']}"))
+    else:
+        checks.append(_skirt_recheck_check(m, ref))
+    return m, checks
+
+
+# ---------------------------------------------------------------------------
+# validate / emit API
+# ---------------------------------------------------------------------------
+
+def validate_file(step, path, ref=None, workdir=None, status=None,
+                  rig_check=None, rest_pose_max_diff=None):
+    """Run one step's gate on a product file.
+
+    Returns (ok, metrics, checks). ``ok`` is False if any decisive check
+    failed; checks with passed=None are skipped (no ref/result given) and
+    do not fail the gate.
+    """
+    if step == "generate":
+        metrics, checks = check_generate(path, status=status)
+    elif step == "decimate":
+        metrics, checks = check_decimate(path)
+    elif step == "rig":
+        metrics, checks = check_rig(path, ref=ref, rig_check=rig_check)
+    elif step == "fix3":
+        metrics, checks = check_fix3(path, ref)
+    elif step == "split":
+        metrics, checks = check_split(path, ref, workdir)
+    elif step == "morph":
+        metrics, checks = check_morph(path, ref=ref)
+    elif step == "spring":
+        metrics, checks = check_spring(path, ref=ref,
+                                       rest_pose_max_diff=rest_pose_max_diff)
+    elif step == "export":
+        metrics, checks = check_export(path, ref=ref)
+    else:
+        raise ValueError(f"unknown step {step!r}; steps: {STEPS}")
+    ok = all(c["passed"] is not False for c in checks)
+    return ok, metrics, checks
+
+
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def emit(step, workdir, metrics, checks, source=None):
+    """Write <workdir>/check-<step>.json and print a one-line verdict.
+
+    Returns True if every decisive check passed. Checks with passed=None
+    were skipped (missing optional reference) and do not fail the gate.
+    """
+    os.makedirs(workdir, exist_ok=True)
+    ok = all(c["passed"] is not False for c in checks)
+    record = {
+        "step": step,
+        "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "source": source,
+        "source_sha256": _sha256(source) if source and os.path.exists(source) else None,
+        "passed": ok,
+        "metrics": metrics,
+        "checks": checks,
+    }
+    out = os.path.join(workdir, f"check-{step}.json")
+    json.dump(record, open(out, "w", encoding="utf-8"),
+              ensure_ascii=False, indent=2)
+    n_pass = sum(1 for c in checks if c["passed"] is True)
+    n_skip = sum(1 for c in checks if c["passed"] is None)
+    print(f"CHECKPOINT {step}: {'PASS' if ok else 'FAIL'} "
+          f"({n_pass}/{len(checks)} passed"
+          + (f", {n_skip} skipped" if n_skip else "") + f") -> {out}")
+    for c in checks:
+        mark = "ok " if c["passed"] is True else ("SKIP" if c["passed"] is None else "FAIL")
+        print(f"  [{mark}] {c['name']}: {c['detail']}")
+    return ok
+
+
+def emit_or_exit(step, workdir, metrics, checks, source=None):
+    """emit() and stop the pipeline (exit 1) on failure."""
+    if not emit(step, workdir, metrics, checks, source=source):
+        print(f"CHECKPOINT {step} FAILED - stopping here; "
+              "fix the product and re-run this step.", file=sys.stderr)
+        raise SystemExit(1)
+    return True
+
+
+def main(argv):
+    if len(argv) < 4 or argv[1] != "validate":
+        print(__doc__)
+        print("usage: checkpoints.py validate <step> <file> "
+              "[--ref <file>] [--workdir <dir>] [--status <s>] "
+              "[--rig-check <json>]")
+        print("steps:", ", ".join(STEPS))
+        return 2
+    step, path = argv[2], argv[3]
+    ref = workdir = status = rig_check = None
+    i = 4
+    while i < len(argv):
+        if argv[i] == "--ref":
+            ref = argv[i + 1]; i += 2
+        elif argv[i] == "--workdir":
+            workdir = argv[i + 1]; i += 2
+        elif argv[i] == "--status":
+            status = argv[i + 1]; i += 2
+        elif argv[i] == "--rig-check":
+            rig_check = json.load(open(argv[i + 1])); i += 2
+        else:
+            print(f"unknown arg: {argv[i]}"); return 2
+    if step not in STEPS:
+        print(f"unknown step {step!r}; steps: {STEPS}")
+        return 2
+    ok, metrics, checks = validate_file(
+        step, path, ref=ref, workdir=workdir, status=status,
+        rig_check=rig_check)
+    print(f"CHECKPOINT {step}: {'PASS' if ok else 'FAIL'} "
+          f"({sum(1 for c in checks if c['passed'] is True)}/{len(checks)} passed)")
+    for c in checks:
+        mark = "ok " if c["passed"] is True else ("SKIP" if c["passed"] is None else "FAIL")
+        print(f"  [{mark}] {c['name']}: {c['detail']}")
+    print("metrics:", json.dumps(metrics, ensure_ascii=False))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))
