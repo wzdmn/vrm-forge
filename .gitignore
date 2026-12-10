@@ -1,0 +1,33 @@
+# 密钥：永远不要提交
+.env
+.env.*
+*_API_KEY*
+*api-key*
+
+# 运行时数据（本地生成）
+data/tasks.json
+data/characters.json
+data/models/
+data/uploads/
+data/runs/
+
+# 模型和生成产物（用户自己生成的成果，不进仓库）
+*.glb
+*.vrm
+*.blend
+*.fbx
+*.obj
+
+# 依赖和缓存
+node_modules/
+__pycache__/
+*.pyc
+*.pyo
+
+# 日志和测试报告（含任务 ID 和用量）
+*.log
+agent/result-*.json
+
+# 种子示例：只保留说明，成品目录不进仓库
+examples/*/
+!examples/README.md
