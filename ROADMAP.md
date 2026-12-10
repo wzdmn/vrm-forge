@@ -17,6 +17,7 @@
 - **弹簧骨 + 碰撞体**：已完成并设为默认。双马尾各 4 节发骨、裙摆 6 根裙骨、身体 6 个球形碰撞体（编组 Body）；前俯 34° 定步长仿真发尾位移 0.031–0.034 m、裙骨转角 4.32°、回正后归零，全程无穿模；裙摆检查平均位移 0.0012（红线 0.003），fix3 未破坏；6 个 morph 全部保留。见 `docs/SPRING-BONES.md` 和 `tools/segmentation/spring_bones.py`
 - **多动作测试**：walk / run / jump 三个 Tripo 剪辑全部播通并验证通过（各 10 积分，共 30 积分）。walk 发尾 0.84°、裙骨 1.26°；jump 腾空 20 cm、发尾 6.57°；run 无淡入时开头 0.5 s 发尾甩到 157°（启动瞬态），加 0.3 s 淡入后降到 6.6°——播动作必须淡入。三个动作全程无穿模（最小间隙 0.0115 m），裙摆检查 PASS（0.0012），6 个 morph 全部保留。见 `docs/MULTI-ACTION.md` 和 `tools/multi-action/`
 - **手臂方向修正（2026-12-10）**：VRM 静置双臂曾错 90°（左臂朝前、右臂朝后，肘部前后各偏 14 cm），根因是导出器按 +Z 是前方做 T-pose 归一化而 Tripo 模型面朝 +X；现导出前骨架绕 Y −90° 旋转再归一化，模型面朝 +Z，双臂水平对称；裙摆、6 个 morph、弹簧骨、多动作全部重验证通过，与修前一致。见 `docs/ARM-FIX.md`
+- **每步检查点（2026-12-10）**：生成 → 减面 → 绑骨 → fix3 → 分割 → morph → 弹簧 → 导出，每步结束自动验证产物并写 `check-<step>.json`，不合格就地停下；也可以对已有产物独立复验（`python3 tools/checkpoints.py validate <step> <file>`，0 积分）。门禁数值全部来自 run-01 实测；正向 8 步全过，反向 5 类坏输入全部拦住；/tmp 端到端复现 split / split_gen / morph_export / spring_bones 全部通过。见 `docs/CHECKPOINTS.md` 和 `tools/checkpoints.py`
 
 ## 进行中
 
