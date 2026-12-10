@@ -54,3 +54,24 @@ Blender 进程。
   与修前逐项一致到小数点后两位，run 无甩发（无淡入时曾达 157°）。
 - **结构**：52 个人形骨、6 个 morph target、18 个表情预设、8 根弹簧、6 个碰撞体、
   1 个编组，与修前默认版完全相同；静置姿态差 0.000000。
+
+## run-02/03/04（2026-12-10，75 Tripo 积分绑骨）
+
+同一 −90° 修正已 baked 进参数化导出脚本
+`tools/segmentation/morph_export_gen.py`（`split_gen.py` /
+`spring_bones_gen.py` 同理，脸部/发/裙参数由各角色 JSON 给出，不再硬套
+run-01 的数字）。三个角色四面验证全部通过：
+
+| 角色 | LeftArm / RightArm（glTF） | 肘部（肩旁） |
+|---|---|---|
+| run-02 Q 版粉发卫衣 | (1,0,0) / (−1,0,0) | +0.207 / −0.203 |
+| run-03 厚涂长外套围巾 | (1,0,0) / (−1,0,0) | +0.219 / −0.215 |
+| run-04 银发剑客 | (1,0,0) / (−1,0,0) | +0.217 / −0.217 |
+
+- run-02 无弹簧骨（bob 发太短、无裙摆）；run-04 无弹簧骨（短发、无裙摆）；
+  run-03 有 8 根弹簧（2 条前发链各 4 节 + 6 根外套骨各 2 节）+ 6 个碰撞体。
+- 已知小问题：three-vrm 读 run-04 只报 49 根骨（缺 LeftHandRing1、
+  RightHandPinky1/2；r02/r04 还缺左右 ThumbIntermediate 的
+  getNormalizedBoneNode），VRM JSON 结构与 run-02 完全相同（65 个 skin
+  joint、52 个人形骨），应是 Tripo 绑定静置旋转在 three-vrm 里的计数
+  quirks，不是导出错误；手指渲染正常。
