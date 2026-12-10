@@ -12,6 +12,8 @@
   直接拷走跑不起来。
 - `skirt_check_nn.py`：裙摆检查（以 fix3 的 GLB 裙带为基准，最近邻比对）。
   用法：`python3 skirt_check_nn.py`，PASS 线：平均位移 ≤0.003。
+  朝向自动检测：面朝 +Z 的手臂修正版 VRM 会先绕 Y +90° 转回 GLB 坐标系再比对，
+  否则最近邻会匹配错顶点而误报失败（见 docs/ARM-FIX.md）。
 
 关键结论（详见 `docs/MULTI-ACTION.md`）：播动作必须淡入至少 0.3 s，
 否则开头半秒头发会被甩飞（实测 157°）；加载 VRM 做动作测试时要传
