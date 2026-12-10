@@ -23,7 +23,9 @@
 | `tools/segmentation/split.py` | 内部 `mvp/work/segmentation/split.py` | 改成 CLI 参数：`split.py <rigged.glb> <outdir>`；另存 `pos.npy`（morph_export 需要） |
 | `tools/segmentation/verify.py` | 内部 `mvp/work/segmentation/verify.py` | 改成 CLI 参数：`verify.py <orig.glb> <segmented.glb> <workdir>` |
 | `tools/segmentation/morph_export.py` | 内部 `mvp/work/segmentation/morph_export_v2.py`（6 个 morph） | 只改 SEG 路径为第 4 个 CLI 参数（默认取 segmented.glb 所在目录），其余不动；已在 /tmp 实测复现（blink 438 顶点、其余各 82 顶点，与原版数字一致） |
-| `tools/segmentation/README.md` | 新写 | 分割 + morph 流程、实测数字、已知限制 |
+| `tools/segmentation/README.md` | 新写 | 分割 + morph 流程、实测数字、已知限制（2026-12-10 补了弹簧骨步骤 4） |
+| `tools/segmentation/spring_bones.py` | 内部 `mvp/work/segmentation/spring_bones.py` | 只改 SEG 路径为第 5 个 CLI 参数（默认取 blend 所在目录），其余不动；另修了导出摘要里两个查错键的打印（humanoid 骨骼数、morph 数，数据本身没问题）；已在 /tmp 实测复现，输出与原版逐字节一致（md5 `99d829d1…`） |
+| `docs/SPRING-BONES.md` | 内部弹簧骨文档 | 原样复制 |
 
 ## 必须改掉的一点：凭证怎么读
 
@@ -54,3 +56,5 @@
 2026-12-10 推仓库前又扫了一遍（MToon 同步后）：密钥/密码/私钥/钱包/内部连接名/写死本机绝对路径/模型文件全部 0 命中；LICENSE 已换成 MIT。
 
 2026-12-10 分割 + 表情同步后又扫了一遍：密钥/密码/私钥/钱包/内部连接名/写死本机绝对路径/模型文件（.vrm/.glb/.blend/.env/.npy）/1MB 以上大文件全部 0 命中；三个新脚本的硬编码内部路径已改成 CLI 参数；`morph_export.py` 在 /tmp 实测复现 v2（6 个 morph、顶点数与原版一致）。
+
+2026-12-10 弹簧骨同步后又扫了一遍：密钥/密码/私钥/钱包/内部连接名/写死本机绝对路径/模型文件（.vrm/.glb/.blend/.env/.npy）/1MB 以上大文件全部 0 命中；`spring_bones.py` 的硬编码 SEG 路径已改成 CLI 参数；kit 版脚本在 /tmp 实测复现，输出与原版逐字节一致（md5 `99d829d1…`，3,452,088 字节，87 节点、8 弹簧、6 碰撞体、6 morph）。
