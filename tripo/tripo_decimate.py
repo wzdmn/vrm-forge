@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Tripo decimate/retopology for the kit (reads TRIPO_API_KEY from the environment). Usage: tripo_decimate.py <model_task_id> <outdir> [face_limit]
+POST /v3/mesh/decimate model=v3.0, quad=false, smart_uv=true, bake=true. Expected 35 credits.
+"""
+import json, os, sys, time, urllib.request
+BASE = "https://openapi.tripo3d.com/v3"
+ALLOWED = ["openapi.tripo3d.com"]
+def _api_key():
+    key = os.environ.get("TRIPO_API_KEY", "").strip()
+    if not key:
+        print("缺少 TRIPO_API_KEY：请先在 Tripo 国内站 developers.tripo3d.com 注册并创建 API Key，"
+              "再 export TRIPO_API_KEY=...（不要把 Key 写进文件或提交到仓库）", file=sys.stderr)
+        raise SystemExit(2)
+    return key
+
+def _auth(req):
+    req.add_header("Authorization", "Bearer " + _api_key())
+
+def read_json_response(resp):
+    return json.load(resp)
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        raise RuntimeError("redirect refused")
+def opener(): return urllib.request.build_opener(NoRedirect())
+def get(path):
+    req = urllib.request.Request(BASE+path, method="GET")
+    _auth(req)
+    with opener().open(req, timeout=60) as r: return read_json_response(r)
+def post_json(path, payload):
+    data=json.dumps(payload).encode()
+    req=urllib.request.Request(BASE+path, data=data, method="POST")
+    req.add_header("Content-Type","application/json")
+    _auth(req)
+    with opener().open(req, timeout=60) as r: return read_json_response(r)
+
+def main():
+    if len(sys.argv) < 3:
+        print("usage: tripo_decimate.py <model_task_id> <outdir> [face_limit]"); return 2
+    model_task, outdir = sys.argv[1], sys.argv[2]
+    face_limit = int(sys.argv[3]) if len(sys.argv) > 3 else 20000
+    os.makedirs(outdir, exist_ok=True)
+    t0=time.time()
+    log={"input_task_id": model_task, "face_limit": face_limit, "started_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+    log["balance_before"]=get("/account/balance")
+    print("balance_before:", json.dumps(log["balance_before"], ensure_ascii=False))
+    sub=post_json("/mesh/decimate", {"input": model_task, "model": "v3.0", "face_limit": face_limit, "quad": False, "smart_uv": True, "bake": True})
+    log["submit"]=sub
+    print("submit:", json.dumps(sub, ensure_ascii=False))
+    task_id=sub["data"]["task_id"]
+    log["task_id"]=task_id
+    task=None; status=""
+    for i in range(60):
+        time.sleep(20)
+        task=get(f"/tasks/{task_id}")
+        status=task.get("data",{}).get("status","")
+        print(f"poll {i+1}: {status} elapsed {int(time.time()-t0)}s", flush=True)
+        if status in ("success","failed","banned","expired","cancelled","unknown"):
+            break
+    log["task_final"]=task; log["elapsed_seconds"]=int(time.time()-t0); log["status"]=status
+    log["balance_after"]=get("/account/balance")
+    print("balance_after:", json.dumps(log["balance_after"], ensure_ascii=False))
+    if task and status=="success":
+        out=task["data"].get("output",{})
+        log["output"]=out
+        url=out.get("model_url") or ""
+        print("model_url:", url)
+        if url:
+            req=urllib.request.Request(url, method="GET")
+            with opener().open(req, timeout=120) as r: data=r.read()
+            p=os.path.join(outdir, f"{task_id}.glb")
+            open(p,"wb").write(data)
+            log["downloaded_glb"]=p; log["glb_bytes"]=len(data)
+            print("downloaded:", p, len(data))
+        # also fetch rendered image if present
+        rurl=out.get("rendered_image_url") or ""
+        if rurl:
+            try:
+                req=urllib.request.Request(rurl, method="GET")
+                with opener().open(req, timeout=60) as r: data=r.read()
+                rp=os.path.join(outdir, f"{task_id}-rendered.webp")
+                open(rp,"wb").write(data)
+                log["rendered_image"]=rp
+                print("rendered:", rp, len(data))
+            except Exception as e:
+                log["rendered_error"]=str(e)
+    json.dump(log, open(os.path.join(outdir,"decimate-result.json"),"w",encoding="utf-8"), ensure_ascii=False, indent=2)
+    return 0 if status=="success" else 1
+
+if __name__=="__main__":
+    raise SystemExit(main())
