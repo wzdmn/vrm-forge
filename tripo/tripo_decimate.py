@@ -3,6 +3,13 @@
 POST /v3/mesh/decimate model=v3.0, quad=false, smart_uv=true, bake=true. Expected 35 credits.
 """
 import json, os, sys, time, urllib.request
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
+try:
+    from checkpoints import validate_file, emit_or_exit
+    _HAVE_CKPT = True
+except Exception as _ckpt_err:  # checkpoints.py missing: warn, keep old behaviour
+    _HAVE_CKPT = False
+    print("checkpoints.py unavailable, skipping gates:", _ckpt_err)
 BASE = "https://openapi.tripo3d.com/v3"
 ALLOWED = ["openapi.tripo3d.com"]
 def _api_key():
@@ -152,6 +159,9 @@ def main():
             log["glb_bytes"]=download(url, p)
             log["downloaded_glb"]=p
             print("downloaded:", p, log["glb_bytes"])
+            if _HAVE_CKPT:
+                _ok, _m, _c = validate_file("decimate", p)
+                emit_or_exit("decimate", outdir, _m, _c, source=p)
         # also fetch rendered image if present
         rurl=out.get("rendered_image_url") or ""
         if rurl:
