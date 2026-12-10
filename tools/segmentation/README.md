@@ -20,6 +20,8 @@ python3 tools/segmentation/verify.py <rigged.glb> <workdir>/segmented.glb <workd
 blender -b --python tools/segmentation/morph_export.py -- \
   <workdir>/segmented.glb <out.vrm> <out.blend> [<workdir>]
 # 产出：带 blink / aa / ih / ou / ee / oh 眨眼 + 口型的 MToon VRM
+# 手臂修正（2026-12-10）：导出前骨架绕 Y −90° 旋转再归一化，模型面朝 +Z、
+# 双臂水平对称；修前版本手臂朝前/朝后错 90°。详见 docs/ARM-FIX.md。
 
 # 4. 加弹簧骨 + 碰撞体、导出弹簧版 VRM（需要 Blender 4.x + VRM Add-on）
 blender -b --python tools/segmentation/spring_bones.py -- \
