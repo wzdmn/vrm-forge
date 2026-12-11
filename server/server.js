@@ -173,7 +173,7 @@ const server = http.createServer(async (req, res) => {
       const [, , , charId, kind] = p.split('/');
       const c = lib.getChar(charId);
       if (!c) return sendJson(res, 404, { error: 'character not found' });
-      const map = { glb: c.glb, animated: c.animated_glb, rigged: c.rigged_glb, vrm: c.vrm };
+      const map = { glb: c.glb, animated: c.animated_glb, rigged: c.rigged_glb, rigged_fixed: c.rigged_fixed_glb, vrm: c.vrm };
       const fname = map[kind];
       if (!fname) return sendJson(res, 404, { error: `该角色没有 ${kind} 文件` });
       const file = safeJoin(lib.MODELS_DIR, fname);
@@ -218,6 +218,7 @@ const server = http.createServer(async (req, res) => {
         source_image: storedPath, source_image_url: `/uploads/${storedName}`,
         tripo_gen_task_id: null, tripo_dec_task_id: null, tripo_rig_task_id: null,
         credits_spent: 0, character_id: null, faces: null, error: null,
+        pipeline_step: null, pipeline_steps: null,
         created_at: lib.nowIso(), created_at_cst: lib.nowCst(), updated_at: lib.nowIso(),
         started_at: null, finished_at: null, elapsed_seconds: null,
       };
