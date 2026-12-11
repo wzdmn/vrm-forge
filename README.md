@@ -104,6 +104,7 @@ Tripo 国内站 1 积分 = 0.07 元：
 - **裙摆**：VRM 导出后裙摆曾横向张开，已用 fix3（核心权重规则，只改 272 个顶点）修好，见 `docs/VRM-SKIRT-FIX.md`；以后每个新角色导出后都要先跑裙摆检查。
 - **手臂方向修正（2026-12-10）**：VRM 静置时双臂曾错 90°（左臂朝前、右臂朝后，肘部前后各偏 14 cm），根因是导出器按 +Z 是前方做 T-pose 归一化而 Tripo 模型面朝 +X；现导出前骨架绕 Y −90° 旋转再归一化，模型面朝 +Z，双臂水平对称（肘部肩旁 ±0.139 m），四面截图、裙摆（0.0012）、6 个 morph、弹簧骨、多动作（walk/run/jump）全部重验证通过，与修前一致。见 `docs/ARM-FIX.md`。
 - **run-02/03/04 已绑骨 + 出 VRM（2026-12-10，75 Tripo 积分）**：同一 −90° 修正经参数化脚本（`tools/segmentation/split_gen.py` / `morph_export_gen.py` / `spring_bones_gen.py`，脸部与发/裙参数由各角色 JSON 给出）应用到三个新角色，四面 T-pose 全部通过；run-02（Q 版）全项通过无弹簧骨，run-03（长外套）8 根弹簧运动验证通过，run-04（银发剑客）无弹簧骨。已知问题：run-03 长外套 T-pose 外张（fix4/fix5/part-level 三次权重尝试均失败，已回退 fix3，见 `docs/VRM-SKIRT-FIX.md`）；run-04 的剑 T-pose 下斜 across 身体、披风轻微外张；run-04 在 three-vrm 里只报 49 根骨（缺 3 根手指骨，导出 JSON 正常，手指渲染无碍）。
+- **头身拼装角色已走完全管线（2026-12-11，25 Tripo 积分）**：头/身分开生成拼装的 2 网格角色完成本地减面（上传上行约 38 KB/s 传不了 107 MB，改 Blender 本地减面 0 积分，19,520 面）→ Tripo 绑骨（25 积分，65 关节）→ 裙摆 panel 规则 + 接缝切除（切 142 三角形，19,378 面）→ 分割 → 六 morph → MToon → 弹簧骨 → VRM 导出，检查点全过、四面 T-pose 正确、裙摆复查 0.0014、idle/run 弹簧运动无穿模，入库 MVP 角色库。见 `docs/HEAD-BODY-PIPELINE.md`。
 - **背面/侧面**：run-01 至 run-04 四个角色均已四面截图验证（见 `docs/ARM-FIX.md`、`docs/BACKSIDE-CHECK.md`）。
 - **本地服务**：只监听 127.0.0.1，重启电脑后要重新启动；数据存在 `data/*.json`，没有数据库。
 
