@@ -6,7 +6,13 @@ failing loudly if any gate fails, so a bad product never flows downstream
 unnoticed. Gates are numeric and come from run-01 measurements (2026-12-09/10):
 
     generate  task success; original model > 100,000 faces; has textures
-    decimate  15,000-25,000 faces; 8,000-20,000 verts; file < 10 MB
+    decimate  15,000-25,000 faces; 8,000-20,000 verts; file < 10 MB;
+              vertex distribution sane (top-15% height band <= 60% of
+              verts, lower-60% band >= 15%, face-region share <= 35%).
+              Distribution gates added 2026-12-12: face protection applied
+              to a single full-body mesh once kept 88% of verts near the
+              face and starved the body into fragments while face/vert
+              counts still passed -- counts alone cannot see that.
     rig       65 joints; faces equal to the decimated model; rig-check riggable
     fix3      raw positions untouched; weights changed on skirt-band verts
               only (run-01: 272, all core weight >= 0.10); radius mean
@@ -124,6 +130,26 @@ def glb_stats(path):
         "images": len(js.get("images", [])),
         "size_mb": round(os.path.getsize(path) / 1e6, 2),
     }
+
+
+def vertex_positions(path):
+    """World-space POSITION of every primitive, concatenated (glTF coords).
+
+    Decimated GLBs face +X with up +Y. Node transforms are applied so
+    multi-mesh products (assembled head/body) measure in one frame."""
+    js, buf = load_glb(path)
+    world = node_worlds(js)
+    mesh_world = {}
+    for i, n in enumerate(js.get("nodes", [])):
+        if "mesh" in n and n["mesh"] not in mesh_world:
+            mesh_world[n["mesh"]] = world[i]
+    out = []
+    for mi, mesh in enumerate(js.get("meshes", [])):
+        M = mesh_world.get(mi, np.eye(4))
+        for prim in mesh["primitives"]:
+            p = accessor(js, buf, prim["attributes"]["POSITION"])
+            out.append(p @ M[:3, :3].T + M[:3, 3])
+    return np.concatenate(out) if out else np.zeros((0, 3))
 
 
 def quat_to_mat(q):
@@ -371,6 +397,53 @@ def check_decimate(path):
                f"verts={st['verts']:,}"),
         _check("file < 10 MB", st["size_mb"] < 10, f"size={st['size_mb']} MB"),
     ]
+    # Vertex-distribution gates (2026-12-12). Counts alone passed a model
+    # whose body had collapsed into fragments: face protection on a single
+    # full-body mesh kept 88% of verts near the face (94% in the top 15%
+    # height band, 3.6% in the lower 60%). Healthy decimated characters
+    # measured 2026-12-12 (run-01..04 Tripo-decimated, assembled local):
+    # top-15% share 0.09-0.27, lower-60% share 0.27-0.62, face-region
+    # (r <= 0.06*height around the front-cap centroid) share <= 0.18.
+    # Thresholds keep wide margin for chibi/big-head proportions while
+    # still catching body starvation outright.
+    pos = vertex_positions(path)
+    if len(pos):
+        y = pos[:, 1]
+        lo, hi = float(y.min()), float(y.max())
+        h = hi - lo
+        if h > 0:
+            upper = float((y >= lo + 0.85 * h).mean())
+            lower = float((y < lo + 0.60 * h).mean())
+            st["upper15_share"] = round(upper, 4)
+            st["lower60_share"] = round(lower, 4)
+            checks.append(_check(
+                "verts not concentrated at top (upper15 <= 60%)",
+                upper <= 0.60, f"upper15_share={upper:.3f}"))
+            checks.append(_check(
+                "body not starved (lower60 >= 15%)",
+                lower >= 0.15, f"lower60_share={lower:.3f}"))
+            # Face region: same front-cap estimate decimate_local.py uses
+            # (GLB faces +X): centroid of verts near max X in the upper
+            # region. Skipped when the cap is empty (e.g. a sword held
+            # forward is the front-most geometry, run-04).
+            cap = pos[(pos[:, 0] > pos[:, 0].max() - 0.03 * h)
+                      & (y > hi - 0.22 * h)]
+            if len(cap):
+                fc = cap.mean(axis=0)
+                face_share = float(
+                    (np.linalg.norm(pos - fc, axis=1) <= 0.06 * h).mean())
+                st["face_region_share"] = round(face_share, 4)
+                checks.append(_check(
+                    "face-region verts capped (share <= 35%)",
+                    face_share <= 0.35,
+                    f"face_region_share={face_share:.3f}"))
+            else:
+                checks.append({"name": "face-region verts capped "
+                                       "(share <= 35%)",
+                               "passed": None,
+                               "detail": "skipped: no front cap verts "
+                                         "(front-most geometry is not "
+                                         "the face)"})
     return st, checks
 
 
