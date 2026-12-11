@@ -52,6 +52,10 @@
     <button id="btn-vrm">VRM</button>
     <button id="btn-play">⏸ 暂停</button>
   </div>
+  <div id="expr-row" style="display:none">
+    <span class="hint">表情</span>
+    <button data-expr="blink">眨眼</button><button data-expr="aa">aa</button><button data-expr="ih">ih</button><button data-expr="ou">ou</button><button data-expr="ee">ee</button><button data-expr="oh">oh</button><button data-expr="">复位</button>
+  </div>
   <div style="margin-top:8px">
     <div class="row"><b>模型</b><span id="info-model">—</span></div>
     <div class="row"><b>文件</b><span id="info-file">—</span></div>
@@ -148,6 +152,7 @@ const loader = new GLTFLoader();
 loader.register((parser) => new VRMLoaderPlugin(parser));
 
 let current = null;
+let currentVrm = null;
 let mixer = null;
 let clip = null;
 let playing = true;
@@ -178,6 +183,8 @@ async function loadModel(kind) {
   setStatus(`正在加载 ${meta.label}（${meta.file}）…`);
   $('vrm-warn').style.display = (kind === 'vrm' && vrmIssue) ? 'block' : 'none';
   if (current) { scene.remove(current); current = null; }
+  currentVrm = null; window.__vrm = null;
+  $('expr-row').style.display = 'none';
   if (mixer) { mixer.stopAllAction(); mixer = null; }
   clip = null; clockTime = 0;
   $('btn-glb').classList.toggle('active', kind === 'glb');
@@ -198,8 +205,12 @@ async function loadModel(kind) {
       VRMUtils.removeUnnecessaryVertices(gltf.scene);
       if (!params.has('norsan')) VRMUtils.removeUnnecessaryJoints(gltf.scene);
       root = vrm.scene;
+      currentVrm = vrm;
       window.__vrm = vrm;
-      $('info-anim').textContent = '无动画（静态 T-pose）';
+      $('expr-row').style.display = 'block';
+      const startExpr = params.get('expr');
+      if (startExpr) setExpression(startExpr);
+      $('info-anim').textContent = '无动画（T-pose，可切换表情）';
       $('info-dur').textContent = '—';
     } else {
       root = gltf.scene;
@@ -207,7 +218,12 @@ async function loadModel(kind) {
         clip = gltf.animations[0];
         mixer = new THREE.AnimationMixer(root);
         const action = mixer.clipAction(clip);
+        // 淡入 0.3 s：剪辑开头从 T-pose 直接跳到动作姿态时，弹簧骨会被甩飞
+        // （实测 run 无淡入开头 0.5 s 内发尾 157°，淡入后 6.6°）。
+        // 定格截图模式（?t=）不淡入，否则单帧 update 时权重为 0 会回到 T-pose。
+        if (seekT === null) action.fadeIn(0.3);
         action.play();
+        window.__action = action; // 调试/验证用：可读 getEffectiveWeight()
         $('info-anim').textContent = `${clip.name || '(未命名)'}（${gltf.animations.length} 个剪辑）`;
         $('info-dur').textContent = `${clip.duration.toFixed(2)} s`;
       } else {
@@ -235,7 +251,7 @@ async function loadModel(kind) {
       $('info-time').textContent = `${clockTime.toFixed(2)} s（定格）`;
     }
     setStatus(kind === 'vrm'
-      ? `VRM 加载成功（VRM 1.0，静态展示，无动画）`
+      ? `VRM 加载成功（VRM 1.0；弹簧骨实时模拟，可切换表情）`
       : (clip ? `GLB 加载成功，idle 动画自动播放中` : `GLB 加载成功（静态展示，无动画）`));
     window.__previewReady = true;
     window.__previewModel = kind;
@@ -248,6 +264,18 @@ async function loadModel(kind) {
     window.__previewReady = false;
   }
 }
+
+const EXPRESSIONS = ['blink', 'aa', 'ih', 'ou', 'ee', 'oh'];
+function setExpression(name) {
+  if (!currentVrm || !currentVrm.expressionManager) return;
+  for (const e of EXPRESSIONS) currentVrm.expressionManager.setValue(e, e === name ? 1 : 0);
+  currentVrm.update(0);
+  window.__expression = name || null;
+  document.querySelectorAll('#expr-row button').forEach(b =>
+    b.classList.toggle('active', b.dataset.expr === name));
+}
+document.querySelectorAll('#expr-row button').forEach(b =>
+  b.addEventListener('click', () => setExpression(b.dataset.expr)));
 
 function updatePlayBtn() {
   $('btn-play').textContent = playing ? '⏸ 暂停' : '▶ 播放';
@@ -269,6 +297,7 @@ const clock = new THREE.Clock();
 function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.1);
+  if (currentVrm) currentVrm.update(playing ? dt : 0);
   if (playing && mixer) {
     mixer.update(dt);
     clockTime += dt;
