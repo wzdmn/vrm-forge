@@ -52,43 +52,55 @@ if CHAINS:
     from PIL import Image as _Image
     import io as _io
     hs = P["hair_selector"]
-    data = open(hs["fixed_glb"], "rb").read()
-    clen = _st.unpack("<I", data[12:16])[0]
-    js = json.loads(data[20:20 + clen])
-    off = 20 + clen
-    blen = _st.unpack("<I", data[off:off + 4])[0]
-    binchunk = data[off + 8:off + 8 + blen]
-    def _acc(idx):
-        a = js["accessors"][idx]; bv = js["bufferViews"][a["bufferView"]]
-        start = bv.get("byteOffset", 0) + a.get("byteOffset", 0); n = a["count"]
-        comp = {5126: ("f4", 4), 5123: ("u2", 2), 5125: ("u4", 4), 5121: ("u1", 1)}[a["componentType"]]
-        ncomp = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}[a["type"]]
-        arr = np.frombuffer(binchunk, dtype=np.dtype(comp[0]), count=n * ncomp, offset=start)
-        return arr.reshape(n, ncomp) if ncomp > 1 else arr
-    prim = js["meshes"][0]["primitives"][0]
-    fpos = _acc(prim["attributes"]["POSITION"]).astype(np.float64)
-    fuv = _acc(prim["attributes"]["TEXCOORD_0"]).astype(np.float64)
-    fj = _acc(prim["attributes"]["JOINTS_0"]).astype(int)
-    fw = _acc(prim["attributes"]["WEIGHTS_0"]).astype(np.float64)
-    jnames = [js["nodes"][i].get("name", "?") for i in js["skins"][0]["joints"]]
-    mat = js["materials"][0]
-    img = js["images"][js["textures"][mat["pbrMetallicRoughness"]["baseColorTexture"]["index"]]["source"]]
-    bv = js["bufferViews"][img["bufferView"]]
-    im = _Image.open(_io.BytesIO(binchunk[bv.get("byteOffset", 0):bv.get("byteOffset", 0) + bv["byteLength"]])).convert("RGB")
-    W, H = im.size
-    carr = np.asarray(im).astype(int)
-    cu = np.clip((fuv[:, 0] * W).astype(int), 0, W - 1); cv = np.clip((fuv[:, 1] * H).astype(int), 0, H - 1)
-    fcols = carr[cv, cu]
-    cb = hs["color_box"]
-    col_ok = ((fcols[:, 0] >= cb[0]) & (fcols[:, 0] <= cb[1]) & (fcols[:, 1] >= cb[2]) & (fcols[:, 1] <= cb[3]) &
-              (fcols[:, 2] >= cb[4]) & (fcols[:, 2] <= cb[5]))
-    fdom = fj[np.arange(len(fpos)), fw.argmax(1)]
-    fdomname = np.array([jnames[d] for d in fdom])
-    dom_ok = np.isin(fdomname, hs["dom_bones"])
-    reg = ((fpos[:, 0] > hs["gx_min"]) & (np.abs(fpos[:, 2]) > hs["z_abs_min"]) &
-           (fpos[:, 1] < hs["y_max"]) & (fpos[:, 1] > hs.get("y_min", 0.0)))
-    sel = np.where(col_ok & dom_ok & reg)[0]
-    print(f"HAIR candidates in fixed GLB: {len(sel)}")
+    if hs.get("part_hair"):
+        # Auto pipeline: split hair-part verts are the reliable selector
+        # (colour boxes also match skin/clothes).  Keep only long side hair.
+        hair_idx = np.load(f"{WORKDIR}/part_hair_orig_idx.npy")
+        fpos = pos
+        hp = pos[hair_idx] if len(hair_idx) else np.zeros((0, 3))
+        keep = ((hp[:, 1] < hs.get("y_max", 9.0))
+                & (hp[:, 1] > hs.get("y_min", 0.0))
+                & (np.abs(hp[:, 2]) > hs.get("z_abs_min", 0.0)))
+        sel = hair_idx[keep] if len(hair_idx) else hair_idx
+        print(f"HAIR candidates from part_hair: {len(sel)}")
+    else:
+        data = open(hs["fixed_glb"], "rb").read()
+        clen = _st.unpack("<I", data[12:16])[0]
+        js = json.loads(data[20:20 + clen])
+        off = 20 + clen
+        blen = _st.unpack("<I", data[off:off + 4])[0]
+        binchunk = data[off + 8:off + 8 + blen]
+        def _acc(idx):
+            a = js["accessors"][idx]; bv = js["bufferViews"][a["bufferView"]]
+            start = bv.get("byteOffset", 0) + a.get("byteOffset", 0); n = a["count"]
+            comp = {5126: ("f4", 4), 5123: ("u2", 2), 5125: ("u4", 4), 5121: ("u1", 1)}[a["componentType"]]
+            ncomp = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}[a["type"]]
+            arr = np.frombuffer(binchunk, dtype=np.dtype(comp[0]), count=n * ncomp, offset=start)
+            return arr.reshape(n, ncomp) if ncomp > 1 else arr
+        prim = js["meshes"][0]["primitives"][0]
+        fpos = _acc(prim["attributes"]["POSITION"]).astype(np.float64)
+        fuv = _acc(prim["attributes"]["TEXCOORD_0"]).astype(np.float64)
+        fj = _acc(prim["attributes"]["JOINTS_0"]).astype(int)
+        fw = _acc(prim["attributes"]["WEIGHTS_0"]).astype(np.float64)
+        jnames = [js["nodes"][i].get("name", "?") for i in js["skins"][0]["joints"]]
+        mat = js["materials"][0]
+        img = js["images"][js["textures"][mat["pbrMetallicRoughness"]["baseColorTexture"]["index"]]["source"]]
+        bv = js["bufferViews"][img["bufferView"]]
+        im = _Image.open(_io.BytesIO(binchunk[bv.get("byteOffset", 0):bv.get("byteOffset", 0) + bv["byteLength"]])).convert("RGB")
+        W, H = im.size
+        carr = np.asarray(im).astype(int)
+        cu = np.clip((fuv[:, 0] * W).astype(int), 0, W - 1); cv = np.clip((fuv[:, 1] * H).astype(int), 0, H - 1)
+        fcols = carr[cv, cu]
+        cb = hs["color_box"]
+        col_ok = ((fcols[:, 0] >= cb[0]) & (fcols[:, 0] <= cb[1]) & (fcols[:, 1] >= cb[2]) & (fcols[:, 1] <= cb[3]) &
+                  (fcols[:, 2] >= cb[4]) & (fcols[:, 2] <= cb[5]))
+        fdom = fj[np.arange(len(fpos)), fw.argmax(1)]
+        fdomname = np.array([jnames[d] for d in fdom])
+        dom_ok = np.isin(fdomname, hs["dom_bones"])
+        reg = ((fpos[:, 0] > hs["gx_min"]) & (np.abs(fpos[:, 2]) > hs["z_abs_min"]) &
+               (fpos[:, 1] < hs["y_max"]) & (fpos[:, 1] > hs.get("y_min", 0.0)))
+        sel = np.where(col_ok & dom_ok & reg)[0]
+        print(f"HAIR candidates in fixed GLB: {len(sel)}")
     # assign each candidate to nearest chain polyline (glTF), within tol
     chain_pts = {name: [pts[0]] + [s[1] for s in segs] for name, segs in
                  ((n, [(gltf_to_blender(p[i]), gltf_to_blender(p[i+1])) for i in range(len(p)-1)]) for n, p in P["hair_chains"].items())}
