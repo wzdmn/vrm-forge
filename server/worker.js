@@ -1,44 +1,24 @@
 // 生成链路 worker：一次处理一个任务。
-//   上传 → tripo_gen_decimate.py（生成+减面，65 积分）→ tripo_rig.py --do-rig（绑骨，25 积分）
+//   上传立绘 → tools/vrm_pipeline.py 全自动流水线：
+//     Tripo 生成（30 积分）→ 本地 Blender 减面（0）→ 上传小文件 Tripo 绑骨（25）
+//     → fix3 → 分割 → morph/MToon → 弹簧骨 → VRM 导出（本地，0）
+//   全程每步检查点；失败标 failed 并记录失败步骤与原因。
 // 用法：node server/worker.js <taskId>
-// 每步写回任务状态和 Tripo task_id；失败标 failed 并保留错误信息，可重试。
-// 重试可续跑：已成功的步骤不重跑、不重复扣积分（见 resume 逻辑）。
-// 本文件不含任何密钥；Tripo 调用走 tripo/ 下的脚本，Key 从环境变量 TRIPO_API_KEY 读取（不要写进文件）。
+// 重试可续跑：pipeline-state.json 里已完成的步骤（含已付费的生成/绑骨）
+// 不重跑、不重复扣积分。本文件不含任何密钥。
 'use strict';
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 const lib = require('./lib');
 
-const GEN_COST = 65, RIG_COST = 25;
+const GEN_COST = 30, RIG_COST = 25;
 
 function logLine(runDir, line) {
   fs.appendFileSync(path.join(runDir, 'worker.log'), line + '\n');
 }
 
-// 跑一个 python helper，实时把 stdout 行交给 onLine（用于判断生成/减面阶段）。
-function runHelper(pyFile, args, runDir, onLine) {
-  return new Promise((resolve) => {
-    const child = spawn('python3', [pyFile, ...args], { cwd: runDir });
-    let out = '', err = '';
-    child.stdout.on('data', (d) => {
-      const s = d.toString();
-      out += s;
-      for (const line of s.split('\n')) {
-        const t = line.trim();
-        if (!t) continue;
-        logLine(runDir, `[${path.basename(pyFile)}] ${t}`);
-        if (onLine) onLine(t);
-      }
-    });
-    child.stderr.on('data', (d) => { err += d.toString(); });
-    child.on('error', (e) => resolve({ code: 1, out, err: String(e) }));
-    child.on('close', (code) => resolve({ code: code ?? 1, out, err }));
-  });
-}
-
-// 读余额（不花积分）。返回数字或 null。
-function readBalance(runDir) {
+function readBalance() {
   return new Promise((resolve) => {
     const child = spawn('python3', [lib.TRIPO_PY, 'balance'], { timeout: 90000 });
     let out = '';
@@ -53,6 +33,53 @@ function readBalance(runDir) {
   });
 }
 
+function runPipeline(task, runDir) {
+  return new Promise((resolve) => {
+    const args = [
+      lib.PIPELINE_PY,
+      '--image', task.source_image,
+      '--workdir', runDir,
+      '--name', task.name,
+      '--tripo-bin', lib.TRIPO_BIN,
+    ];
+    if (!task.rig_requested) args.push('--no-rig');
+    const child = spawn('python3', args, { cwd: runDir });
+    let out = '', err = '';
+    const onData = (d, isErr) => {
+      const s = d.toString();
+      if (isErr) err += s; else out += s;
+      for (const line of s.split('\n')) {
+        const t = line.trim();
+        if (!t) continue;
+        logLine(runDir, `[pipeline] ${t}`);
+        const m = t.match(/^PIPELINE_PROGRESS (\{.*\})$/);
+        if (m) {
+          try {
+            const p = JSON.parse(m[1]);
+            lib.updateTask(task.id, {
+              status: p.status === 'failed' ? 'failed' : p.step,
+              progress: p.progress,
+              stage: p.stage,
+              credits_spent: p.credits_spent ?? task.credits_spent ?? 0,
+              pipeline_step: p.step,
+            });
+          } catch { /* progress line is advisory; state file is truth */ }
+        }
+      }
+    };
+    child.stdout.on('data', (d) => onData(d, false));
+    child.stderr.on('data', (d) => onData(d, true));
+    child.on('error', (e) => resolve({ code: 1, out, err: String(e) }));
+    child.on('close', (code) => resolve({ code: code ?? 1, out, err }));
+  });
+}
+
+function copyOutput(src, dst) {
+  if (!src || !fs.existsSync(src)) return null;
+  if (path.resolve(src) !== path.resolve(dst)) fs.copyFileSync(src, dst);
+  return path.basename(dst);
+}
+
 async function main() {
   const taskId = process.argv[2];
   if (!taskId) { console.error('usage: worker.js <taskId>'); process.exit(2); }
@@ -64,103 +91,61 @@ async function main() {
   const runDir = path.join(lib.RUNS_DIR, taskId);
   fs.mkdirSync(runDir, { recursive: true });
   const t0 = Date.now();
-  const fail = (msg) => {
+  const statePath = path.join(runDir, 'pipeline-state.json');
+  const fail = (msg, state) => {
     lib.updateTask(taskId, {
       status: 'failed', error: msg,
-      finished_at: lib.nowIso(), elapsed_seconds: Math.round((Date.now() - t0) / 1000),
+      pipeline_step: state?.failed_step || task.pipeline_step || null,
+      pipeline_steps: state?.steps || task.pipeline_steps || null,
+      credits_spent: state?.credits_spent ?? task.credits_spent ?? 0,
+      finished_at: lib.nowIso(),
+      elapsed_seconds: Math.round((Date.now() - t0) / 1000),
     });
     logLine(runDir, 'FAILED: ' + msg);
     console.error('FAILED:', msg);
     process.exit(1);
   };
 
-  lib.updateTask(taskId, { status: 'generating', progress: 10, stage: '准备生成', error: null, started_at: lib.nowIso() });
+  // 余额预检只拦“还没开始付费”的任务；续跑已付费步骤时不因余额低误拦。
+  const prior = lib.readJson(statePath, null);
+  const alreadyPaid = prior && ((prior.credits_spent || 0) > 0
+    || prior.steps?.generate?.status === 'done');
+  const need = task.rig_requested ? GEN_COST + RIG_COST : GEN_COST;
+  if (!alreadyPaid) {
+    const bal = await readBalance();
+    logLine(runDir, `balance before pipeline: ${bal}, need ${need}`);
+    if (bal !== null && bal < need) {
+      return fail(`余额不足：当前 ${bal} 积分，全自动流水线需要 ${need} 积分`
+        + `（生成 ${GEN_COST}${task.rig_requested ? ` + 绑骨 ${RIG_COST}` : ''}，本地减面与 VRM 导出免费）`, prior);
+    }
+  }
+
+  lib.updateTask(taskId, {
+    status: 'generating', progress: 5, stage: '准备生成', error: null,
+    started_at: lib.nowIso(),
+  });
   logLine(runDir, `worker start task=${taskId} name=${task.name} rig_requested=${task.rig_requested}`);
 
-  // ---- 读已有的 result.json，判断哪些步骤已完成（重试续跑）----
-  const resultPath = path.join(runDir, 'result.json');
-  let result = lib.readJson(resultPath, null);
-  const genDone = !!(result && result.dec_status === 'success' && result.dec_glb && fs.existsSync(result.dec_glb));
-  const decTaskId = result ? result.dec_task_id : null;
-
-  // ---- 第 1 步：生成 + 减面（65 积分）----
-  if (!genDone) {
-    const bal = await readBalance(runDir);
-    logLine(runDir, `balance before gen: ${bal}`);
-    if (bal !== null && bal < GEN_COST) return fail(`余额不足：当前 ${bal} 积分，生成+减面需要 ${GEN_COST} 积分`);
-    lib.updateTask(taskId, { status: 'generating', progress: 25, stage: '生成中（Tripo v3.1）' });
-    const r = await runHelper(lib.GEN_DECIMATE_PY, [task.source_image, runDir], runDir, (line) => {
-      if (/^gen poll/i.test(line)) lib.updateTask(taskId, { status: 'generating', progress: 30, stage: '生成中（Tripo v3.1）' });
-      else if (/^decimate poll/i.test(line)) lib.updateTask(taskId, { status: 'decimating', progress: 65, stage: '减面中（v3.0，目标 20000 面）' });
-      else if (/^downloaded dec/i.test(line)) lib.updateTask(taskId, { status: 'decimating', progress: 90, stage: '减面完成，下载中' });
-    });
-    result = lib.readJson(resultPath, null);
-    if (r.code !== 0 || !result || result.dec_status !== 'success') {
-      const detail = result
-        ? `生成状态=${result.gen_status || '?'}，减面状态=${result.dec_status || '?'}`
-        : `helper 退出码 ${r.code}，无 result.json`;
-      const tail = (r.err || '').trim().slice(-500) || (r.out || '').trim().slice(-500);
-      return fail(`生成/减面失败：${detail}${tail ? '；' + tail : ''}`);
-    }
-    lib.updateTask(taskId, {
-      status: 'decimating', progress: 90, stage: '减面完成',
-      tripo_gen_task_id: result.gen_task_id || null,
-      tripo_dec_task_id: result.dec_task_id || null,
-      credits_spent: GEN_COST,
-      balance_after_gen: result.balance_after?.data?.balance ?? null,
-    });
-    logLine(runDir, `gen+decimate ok gen=${result.gen_task_id} dec=${result.dec_task_id} elapsed=${result.total_elapsed_seconds}s`);
-  } else {
-    logLine(runDir, `resume: gen+decimate already done, reusing ${result.dec_task_id}`);
-    lib.updateTask(taskId, {
-      status: 'decimating', progress: 90, stage: '减面已完成（续跑）',
-      tripo_gen_task_id: result.gen_task_id || null,
-      tripo_dec_task_id: result.dec_task_id || null,
-      credits_spent: GEN_COST,
-    });
+  const r = await runPipeline(task, runDir);
+  const state = lib.readJson(statePath, null);
+  if (r.code !== 0 || !state || state.status !== 'done') {
+    const reason = state?.error
+      || (r.err || '').trim().slice(-600)
+      || (r.out || '').trim().slice(-600)
+      || `pipeline 退出码 ${r.code}`;
+    const step = state?.failed_step ? `（失败步骤：${state.failed_step}）` : '';
+    return fail(`流水线失败${step}：${reason}（重试可续跑已完成步骤，不重复扣积分）`, state);
   }
 
-  // ---- 第 2 步：绑骨（25 积分，仅 rig_requested 时）----
-  const rigResultPath = path.join(runDir, 'rig-result.json');
-  let rigResult = lib.readJson(rigResultPath, null);
-  const rigDone = !!(rigResult && rigResult.rig_task_id && rigResult.downloaded_glb && fs.existsSync(rigResult.downloaded_glb));
-  let rigTaskId = rigResult ? rigResult.rig_task_id : null;
-  if (task.rig_requested) {
-    if (!rigDone) {
-      const bal = await readBalance(runDir);
-      logLine(runDir, `balance before rig: ${bal}`);
-      if (bal !== null && bal < RIG_COST) return fail(`余额不足：当前 ${bal} 积分，绑骨需要 ${RIG_COST} 积分（生成+减面已完成，重试可只跑绑骨）`);
-      lib.updateTask(taskId, { status: 'rigging', progress: 92, stage: '绑骨中（Mixamo，65 骨）' });
-      const modelTaskId = decTaskId || result.dec_task_id;
-      const r = await runHelper(lib.RIG_PY, [modelTaskId, runDir, '--do-rig'], runDir, null);
-      rigResult = lib.readJson(rigResultPath, null);
-      if (r.code !== 0 || !rigResult || !rigResult.rig_task_id) {
-        const tail = (r.err || '').trim().slice(-500) || (r.out || '').trim().slice(-500);
-        return fail(`绑骨失败（生成+减面已完成，重试只跑绑骨）：${tail}`);
-      }
-      rigTaskId = rigResult.rig_task_id;
-      lib.updateTask(taskId, {
-        tripo_rig_task_id: rigTaskId,
-        credits_spent: GEN_COST + RIG_COST,
-        balance_after_rig: rigResult.balance_after?.data?.balance ?? null,
-      });
-      logLine(runDir, `rig ok rig=${rigTaskId}`);
-    } else {
-      logLine(runDir, `resume: rig already done, reusing ${rigTaskId}`);
-      lib.updateTask(taskId, { tripo_rig_task_id: rigTaskId, credits_spent: GEN_COST + RIG_COST });
-    }
-  } else {
-    logLine(runDir, 'rig skipped (rig_requested=false)');
-  }
-
-  // ---- 第 3 步：入库成角色（0 积分）----
+  // ---- 入库成角色：减面 GLB + 绑骨 GLB + 修复版 + VRM ----
   const charId = task.character_id || ('char-' + taskId.replace(/^task-/, ''));
-  const decGlbSrc = result.dec_glb;
-  const decGlbDst = path.join(lib.MODELS_DIR, `${charId}-decimated.glb`);
-  fs.copyFileSync(decGlbSrc, decGlbDst);
-  const faces = lib.countGlbFaces(decGlbDst);
-  const sourceDst = path.join(lib.MODELS_DIR, `${charId}-source${path.extname(task.source_image) || '.png'}`);
-  try { fs.copyFileSync(task.source_image, sourceDst); } catch { /* 来源图已在 models 里时忽略 */ }
+  const outputs = state.outputs || {};
+  const decDst = path.join(lib.MODELS_DIR, `${charId}-decimated.glb`);
+  const decName = copyOutput(outputs.decimate, decDst);
+  const faces = decName ? lib.countGlbFaces(decDst) : null;
+  const sourceDst = path.join(lib.MODELS_DIR,
+    `${charId}-source${path.extname(task.source_image) || '.png'}`);
+  try { fs.copyFileSync(task.source_image, sourceDst); } catch { /* 已在 models 里时忽略 */ }
 
   const char = {
     id: charId,
@@ -168,46 +153,79 @@ async function main() {
     status: 'ready',
     source_image: path.basename(sourceDst),
     source_image_url: `/models/${path.basename(sourceDst)}`,
-    glb: path.basename(decGlbDst),
-    glb_url: `/models/${path.basename(decGlbDst)}`,
-    glb_size_mb: lib.fileSizeMB(decGlbDst),
-    faces: faces,
+    glb: decName,
+    glb_url: decName ? `/models/${decName}` : null,
+    glb_size_mb: decName ? lib.fileSizeMB(decDst) : null,
+    faces,
     animated_glb: null, animated_glb_url: null,
     rigged_glb: null, rigged_glb_url: null,
+    rigged_fixed_glb: null, rigged_fixed_glb_url: null,
     vrm: null, vrm_url: null,
     has_animation: false, has_rig: false, has_vrm: false,
     vrm_known_issue: false,
-    tripo_gen_task_id: result.gen_task_id || null,
-    tripo_dec_task_id: result.dec_task_id || null,
-    tripo_rig_task_id: rigTaskId,
+    tripo_gen_task_id: state.task_ids?.gen || null,
+    tripo_dec_task_id: null, // 本地减面，无 Tripo 减面任务
+    tripo_rig_task_id: state.task_ids?.rig || null,
     tripo_anim_task_id: null,
+    pipeline: {
+      credits_spent: state.credits_spent || 0,
+      steps: Object.fromEntries(Object.entries(state.steps || {})
+        .map(([k, v]) => [k, v.status])),
+      auto_vrm: Boolean(outputs.export),
+    },
     created_at: lib.nowCst(),
-    origin: `任务 ${taskId}`,
+    origin: `任务 ${taskId}（全自动流水线）`,
   };
-  if (rigDone || (rigResult && rigResult.downloaded_glb && fs.existsSync(rigResult.downloaded_glb))) {
-    const rigDst = path.join(lib.MODELS_DIR, `${charId}-rigged.glb`);
-    fs.copyFileSync(rigResult.downloaded_glb, rigDst);
-    char.rigged_glb = path.basename(rigDst);
-    char.rigged_glb_url = `/models/${path.basename(rigDst)}`;
-    char.has_rig = true;
+  if (task.rig_requested) {
+    const rigName = copyOutput(outputs.rig,
+      path.join(lib.MODELS_DIR, `${charId}-rigged.glb`));
+    if (rigName) {
+      char.rigged_glb = rigName;
+      char.rigged_glb_url = `/models/${rigName}`;
+      char.has_rig = true;
+    }
+    const fixedName = copyOutput(outputs.fix3,
+      path.join(lib.MODELS_DIR, `${charId}-rigged-fixed.glb`));
+    if (fixedName) {
+      char.rigged_fixed_glb = fixedName;
+      char.rigged_fixed_glb_url = `/models/${fixedName}`;
+    }
+    const vrmName = copyOutput(outputs.export,
+      path.join(lib.MODELS_DIR, `${charId}.vrm`));
+    if (vrmName) {
+      char.vrm = vrmName;
+      char.vrm_url = `/models/${vrmName}`;
+      char.has_vrm = true;
+    }
   }
   lib.upsertChar(char);
   lib.updateTask(taskId, {
-    status: 'done', progress: 100, stage: '完成',
+    status: 'done', progress: 100,
+    stage: char.has_vrm ? '完成（VRM 已自动导出）' : '完成',
     character_id: charId,
-    faces: faces,
+    faces,
+    credits_spent: state.credits_spent || 0,
+    tripo_gen_task_id: state.task_ids?.gen || null,
+    tripo_dec_task_id: null,
+    tripo_rig_task_id: state.task_ids?.rig || null,
+    pipeline_step: null,
+    pipeline_steps: state.steps || null,
     finished_at: lib.nowIso(),
     elapsed_seconds: Math.round((Date.now() - t0) / 1000),
   });
-  logLine(runDir, `done char=${charId} faces=${faces}`);
-  console.log(`done char=${charId} faces=${faces}`);
+  logLine(runDir, `done char=${charId} faces=${faces} vrm=${char.vrm || 'none'}`);
+  console.log(`done char=${charId} faces=${faces} vrm=${char.vrm || 'none'}`);
   process.exit(0);
 }
 
 main().catch((e) => {
   console.error(e);
   try {
-    lib.updateTask(process.argv[2], { status: 'failed', error: String(e && e.message ? e.message : e), finished_at: lib.nowIso() });
+    lib.updateTask(process.argv[2], {
+      status: 'failed',
+      error: String(e && e.message ? e.message : e),
+      finished_at: lib.nowIso(),
+    });
   } catch {}
   process.exit(1);
 });
