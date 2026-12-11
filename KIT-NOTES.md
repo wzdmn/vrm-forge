@@ -26,6 +26,11 @@
 | `tools/segmentation/README.md` | 新写 | 分割 + morph 流程、实测数字、已知限制（2026-12-10 补了弹簧骨步骤 4） |
 | `tools/segmentation/spring_bones.py` | 内部 `mvp/work/segmentation/spring_bones.py` | 只改 SEG 路径为第 5 个 CLI 参数（默认取 blend 所在目录），其余不动；另修了导出摘要里两个查错键的打印（humanoid 骨骼数、morph 数，数据本身没问题）；已在 /tmp 实测复现，输出与原版逐字节一致（md5 `99d829d1…`） |
 | `docs/SPRING-BONES.md` | 内部弹簧骨文档 | 原样复制 |
+| `tools/skirt_fix.py` | 原 fix3 脚本整理（2026-12-11） | 参数化 CLI，无写死路径；自带 fix3 检查点 |
+| `tools/auto_params.py`、`tools/vrm_pipeline.py` | 新写（2026-12-11） | 眼/嘴/发色/马尾链自动推导 + 全自动流水线编排，见 `docs/VRM-PIPELINE.md` |
+| `tripo/tripo_generate.py`、`tripo/tripo_upload_rig.py` | 新写（2026-12-11） | 只生成（30）/ 上传小文件绑骨（25），断点续跑不重复扣费 |
+| `tools/head-body/decimate_local.py` | 拼装版泛化 | 单网格也能本地减面（目标 19,500 面） |
+| `server/worker.js`、`public/index.html`、`public/preview.html` | MVP 同步（2026-12-11） | worker 改调流水线；队列显示每步进度；预览器表情按钮 + 0.3 s 淡入 |
 
 ## 必须改掉的一点：凭证怎么读
 
@@ -40,7 +45,7 @@
 
 - `data/models/` 里的全部模型文件（32 MB）：用户自己生成的成果，不进仓库。
 - `mvp/preview/` 的 `node_modules/`、`models/`、`shots/`、`shot-tool/`：依赖用户自己装；截图是验证过程产物。
-- `mvp/tools/` 里的裙摆诊断脚本（skirt_diag*.py、skirt_fix*.py）：诊断过程脚本，尚未整理成工具；fix3 的做法已经写在 `docs/VRM-SKIRT-FIX.md` 里，后续单独整理成 `tools/skirt_fix.py` 再放进来。
+- `mvp/tools/` 里的裙摆诊断脚本（skirt_diag*.py）：诊断过程脚本，不进 kit。原 fix3 已于 2026-12-11 整理为参数化 `tools/skirt_fix.py`（与拼装版 `tools/skirt_fix_asm.py` 并列），对 run-01 原始绑骨文件输出与手动修复版逐字节一致。
 - `mvp/work/`：过程草稿。
 - 表情 / MToon：2026-12-10 已同步进来（`docs/EXPRESSION-MTOON.md`、`tools/export_vrm_mtoon.py`，默认 VRM 已是 MToon）。
 
