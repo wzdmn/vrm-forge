@@ -25,6 +25,7 @@
   .status { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; background: #e5e7eb; }
   .status.queued { background: #e0e7ff; } .status.generating { background: #fef3c7; }
   .status.decimating { background: #fef3c7; } .status.rigging { background: #ddd6fe; }
+  .status.fix3, .status.split, .status.morph, .status.spring, .status.export { background: #cffafe; }
   .status.done { background: #d1fae5; } .status.failed { background: #fee2e2; color: #b00020; }
   .err { color: #b00020; font-size: 12px; word-break: break-all; }
   .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
@@ -56,8 +57,8 @@
       <input type="text" name="name" placeholder="例如：银发剑客" maxlength="60" required>
       <label>全身立绘（png / jpg / webp，正面全身、头脚完整、白底最佳）</label>
       <input type="file" name="image" accept=".png,.jpg,.jpeg,.webp" required>
-      <label><input type="checkbox" name="rig" checked style="width:auto"> 生成后自动绑骨（+25 积分；不勾选则只做生成+减面 65 积分）</label>
-      <p class="hint">生成+减面固定 65 积分。任务进入队列后后台依次执行：生成 → 减面 → 绑骨（勾选时）。失败可重试，已成功的步骤不重复扣积分。</p>
+      <label><input type="checkbox" name="rig" checked style="width:auto"> 全自动出 VRM：绑骨 + fix3 + 分割 + 表情/MToon + 弹簧骨 + 导出（共 55 积分；不勾选只做生成+本地减面 30 积分，无 VRM）</label>
+      <p class="hint">生成 30 + 绑骨 25 = 55 积分；本地减面、fix3、分割、表情、弹簧骨、VRM 导出免费。每步自动检查点，失败会标明步骤和原因；重试续跑已完成步骤，不重复扣积分。</p>
       <button class="primary" type="submit" id="btn-upload">上传并开始生成</button>
       <span id="upload-msg" class="hint"></span>
     </form>
@@ -88,14 +89,14 @@
     <h2>已知问题 / 未做</h2>
     <p class="hint">
       · VRM 裙摆已于 2026-12-10 用 fix3 修好并设为默认，详见 VRM-SKIRT-FIX.md。<br>
-      · 未做：付费 / 账号登录 / 表情 / MToon 材质 / 换装 / 交易。绑骨后的动画（idle）需另跑 retarget，本轮 MVP 不自动做。<br>
+      · VRM 已全自动导出（含表情、MToon、弹簧骨）；预览器可播已有动画（0.3 s 淡入）和切换表情。未做：付费 / 账号登录 / 换装 / 交易；idle 动画需另跑 retarget（+10 积分），不自动做。<br>
       · 服务器只监听 127.0.0.1，本机访问；数据存在 data/*.json，没有数据库。
     </p>
   </section>
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
-const STATUS_CN = { queued: '排队中', generating: '生成中', decimating: '减面中', rigging: '绑骨中', done: '完成', failed: '失败' };
+const STATUS_CN = { queued: '排队中', generating: '生成中', decimating: '本地减面中', rigging: '绑骨中', fix3: '裙摆修复中', split: '网格分割中', morph: '表情/MToon 中', spring: '弹簧骨中', export: 'VRM 终检中', done: '完成', failed: '失败' };
 let selectedChar = null;
 
 async function loadBalance() {
@@ -117,7 +118,7 @@ async function loadTasks() {
       <td><b>${esc(t.name)}</b><br><span class="hint">${esc(t.id)}<br>${esc(t.created_at_cst || '')}</span></td>
       <td><span class="status ${t.status}">${STATUS_CN[t.status] || t.status}</span><br><span class="hint">${esc(t.stage || '')}</span>${t.error ? `<div class="err">${esc(t.error)}</div>` : ''}</td>
       <td>${t.progress || 0}%</td>
-      <td class="hint">生成 ${esc(t.tripo_gen_task_id || '—')}<br>减面 ${esc(t.tripo_dec_task_id || '—')}<br>绑骨 ${esc(t.tripo_rig_task_id || '—')}</td>
+      <td class="hint">生成 ${esc(t.tripo_gen_task_id || '—')}<br>减面 本地免费<br>绑骨 ${esc(t.tripo_rig_task_id || '—')}</td>
       <td>${t.elapsed_seconds != null ? t.elapsed_seconds + 's' : '—'}<br>${t.credits_spent || 0} 积分</td>
       <td>${t.status === 'failed' ? `<button data-retry="${t.id}">重试</button>` : ''}${t.character_id ? `<button data-view="${t.character_id}">查看角色</button>` : ''}</td>
     </tr>`).join('');
@@ -165,11 +166,12 @@ async function showChar(id) {
   if (c.glb_url) ex.push(`<a href="/api/download/${c.id}/glb">⬇ 下载 GLB（减面后，${c.faces != null ? c.faces.toLocaleString() + ' 面' : ''}）</a>`);
   if (c.animated_glb_url) ex.push(`<a href="/api/download/${c.id}/animated">⬇ 下载动画 GLB（idle）</a>`);
   if (c.rigged_glb_url) ex.push(`<a href="/api/download/${c.id}/rigged">⬇ 下载绑骨 GLB</a>`);
+  if (c.rigged_fixed_glb_url) ex.push(`<a href="/api/download/${c.id}/rigged_fixed">⬇ 下载修复版绑骨 GLB</a>`);
   if (c.vrm_url) ex.push(`<a href="/api/download/${c.id}/vrm">⬇ 下载 VRM</a>`);
   $('exports').innerHTML = ex.join('') || '<span class="hint">暂无可下载文件</span>';
   $('vrm-note').style.display = c.vrm_known_issue ? 'block' : 'none';
   $('detail-info').innerHTML = `来源图：${esc(c.source_image || '—')}　创建时间：${esc(c.created_at || '—')}<br>` +
-    `生成任务：${esc(c.tripo_gen_task_id || '—')}　减面任务：${esc(c.tripo_dec_task_id || '—')}<br>` +
+    `生成任务：${esc(c.tripo_gen_task_id || '—')}　减面：本地免费<br>` +
     `绑骨任务：${esc(c.tripo_rig_task_id || '—')}　动画任务：${esc(c.tripo_anim_task_id || '—')}　来源：${esc(c.origin || '—')}`;
   $('detail').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
@@ -187,7 +189,7 @@ $('upload-form').addEventListener('submit', async (e) => {
     const r = await fetch('/api/tasks', { method: 'POST', body: fd });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
-    $('upload-msg').textContent = `任务已创建：${j.task.id}（${j.task.rig_requested ? '含绑骨，共 90 积分' : '仅生成+减面，65 积分'}），队列执行中…`;
+    $('upload-msg').textContent = `任务已创建：${j.task.id}（${j.task.rig_requested ? '全自动出 VRM，共 55 积分' : '仅生成+本地减面，30 积分'}），队列执行中…`;
     e.target.reset();
     loadTasks();
   } catch (err) { $('upload-msg').textContent = '上传失败：' + err.message; }
