@@ -9,7 +9,7 @@
 | 步骤 | 做法 | Tripo 积分 |
 | --- | --- | --- |
 | generate | Tripo 单图生成（`tripo/tripo_generate.py`） | 30 |
-| decimate | 本地 Blender 减面到约 19,500 面（脸部顶点组保护） | 0 |
+| decimate | 本地 Blender 两段减面到约 19,500 面（先均匀到约 4.5×目标，再脸部顶点组保护；单网格模式，见 CHECKPOINTS.md） | 0 |
 | rig | 上传减面后的小文件，Tripo 绑骨（`tripo/tripo_upload_rig.py`） | 25 |
 | fix3 | 裙摆核心权重修复（`tools/skirt_fix.py`） | 0 |
 | split | 网格分割眼/嘴/头发/裙摆/身体（参数自动推导） | 0 |
@@ -86,7 +86,12 @@ mouth 49、hair 4,654、skirt 1,158、body 13,085 面。四面截图 T-pose
 `failed_step` 与原因，退出码 1；MVP 任务喂不存在的立绘，任务标
 failed 并写明「失败步骤：generate」，服务器保持正常。
 
-还没实测的：全新立绘走完整付费链路（生成 → 本地减面 → 上传绑骨 →
-自动 VRM）需要 55 积分实测一次；`tripo_generate.py` 与
-`tripo_upload_rig.py` 的上传/轮询/断点续跑逻辑已按既有脚本的已验证
-模式写，但没在真实新角色上跑过。
+实测记录（2026-12-12，55 积分，余额 590 → 535）：全新立绘（薄荷双马尾）
+走完整付费链路，生成 → 本地减面 → 绑骨 → fix3 全过，split 步停下
+（mouth=0 tris），没出 VRM——门禁拦对了，没有静默导出错的 VRM。
+根因是本地减面脸部保护套到单网格全身模型上过强（88% 顶点留在脸附近，
+身体饿死成碎片），decimate 门禁只量面数/顶点数/大小没拦住。
+修复：单网格改两段减面 + decimate 门禁加顶点分布三项，详见
+`docs/CHECKPOINTS.md`。用已有生成 GLB 本地重减面已验证身体完整
+（19,500 面，脸部占比 0.125，四面截图通过）；重绑骨 25 积分待确认，
+确认后可续跑 fix3 → split → morph → 弹簧骨 → 导出走完这个角色。
