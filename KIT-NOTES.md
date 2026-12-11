@@ -29,7 +29,7 @@
 | `tools/skirt_fix.py` | 原 fix3 脚本整理（2026-12-11） | 参数化 CLI，无写死路径；自带 fix3 检查点 |
 | `tools/auto_params.py`、`tools/vrm_pipeline.py` | 新写（2026-12-11） | 眼/嘴/发色/马尾链自动推导 + 全自动流水线编排，见 `docs/VRM-PIPELINE.md` |
 | `tripo/tripo_generate.py`、`tripo/tripo_upload_rig.py` | 新写（2026-12-11） | 只生成（30）/ 上传小文件绑骨（25），断点续跑不重复扣费 |
-| `tools/head-body/decimate_local.py` | 拼装版泛化 | 单网格也能本地减面（目标 19,500 面） |
+| `tools/head-body/decimate_local.py` | 拼装版泛化 + 2026-12-12 两段修复 | 单网格两段减面（均匀到约 4.5×目标 → 脸部保护），双网格拼装模式不变；模式按主导网格占比 ≥90% 判定 |
 | `server/worker.js`、`public/index.html`、`public/preview.html` | MVP 同步（2026-12-11） | worker 改调流水线；队列显示每步进度；预览器表情按钮 + 0.3 s 淡入 |
 
 ## 必须改掉的一点：凭证怎么读
@@ -65,3 +65,5 @@
 2026-12-10 弹簧骨同步后又扫了一遍：密钥/密码/私钥/钱包/内部连接名/写死本机绝对路径/模型文件（.vrm/.glb/.blend/.env/.npy）/1MB 以上大文件全部 0 命中；`spring_bones.py` 的硬编码 SEG 路径已改成 CLI 参数；kit 版脚本在 /tmp 实测复现，输出与原版逐字节一致（md5 `99d829d1…`，3,452,088 字节，87 节点、8 弹簧、6 碰撞体、6 morph）。
 
 2026-12-10 检查点同步：新增 `tools/checkpoints.py` + `docs/CHECKPOINTS.md`，8 个脚本接入检查点（`tripo_gen_decimate.py`、`tripo_decimate.py`、`tripo_rig.py`、`split.py`、`split_gen.py`、`morph_export.py`、`morph_export_gen.py`、`spring_bones.py`、`spring_bones_gen.py`）。正向 8 步全过、反向 5 类坏输入全部拦住；/tmp 端到端复现 split / split_gen / morph_export / spring_bones 全部通过。实施时发现并修了两个问题：fix3 门禁原设计量位移是空检查（绑定姿态下蒙皮与权重无关，固定 GLB 与绑骨 GLB 蒙皮位置逐点相同），改成量权重改动（272 个顶点，全裙摆带、核心权重 ≥ 0.10）；`check_split` 在空部件上 `max()` 会崩（run-02 无裙摆），已修。`tools/skirt_fix.py` 仍未整理进 kit，fix3 门禁目前只能独立复验，不能在脚本内自动跑。
+
+2026-12-12 减面修复同步：实测新角色失败（split 步 mouth=0 tris，55 积分）根因是本地减面脸部保护套到单网格全身模型过强、身体饿死成碎片，decimate 门禁只量计数没拦住。修复：`decimate_local.py` 单网格改两段减面（均匀到约 4.5×目标 → 脸部保护，中心下移覆盖嘴；双网格拼装模式不动；模式按主导网格占比判定），`checkpoints.py` decimate 门禁加顶点分布三项（顶部 15% ≤ 60%、下部 60% ≥ 15%、脸部占比 ≤ 35%）。验证：坏产物三项全 FAIL，run-01~04 + 拼装版全 PASS，已有生成 GLB 重减面四面完整，拼装重减面与之前一致。推前扫查改动文件：密钥/私钥/钱包/内部连接名/写死本机路径/模型文件 0 命中。
