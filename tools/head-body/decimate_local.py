@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local decimation of assembled.glb with Blender (headless).
+"""Local decimation with Blender (headless), single- or multi-mesh.
 
 Why local: the VM's uplink to openapi.tripo3d.com is ~38 KB/s and the
 server drops connections after ~4-9 min, so the 107 MB assembled GLB
@@ -13,7 +13,7 @@ decimate) so the eyes/mouth keep enough vertices for morphs. UVs and
 materials are preserved by the collapse decimator.
 Target: ~19-20k faces total (checkpoint gate 15k-25k).
 
-Usage: blender -b --python decimate_local.py -- <in.glb> <out.glb> <log.json>
+Usage: blender -b --python decimate_local.py -- <in.glb> <out.glb> <log.json> [target_faces]
 """
 import bpy
 import json
@@ -25,6 +25,7 @@ from mathutils import Vector
 
 argv = sys.argv[sys.argv.index("--") + 1:]
 IN_GLB, OUT_GLB, LOG_JSON = argv[0], argv[1], argv[2]
+TARGET_FACES = int(argv[3]) if len(argv) > 3 else 19500
 
 t0 = time.time()
 log = {"input": IN_GLB, "started_at": time.strftime("%Y-%m-%d %H:%M:%S")}
@@ -44,23 +45,24 @@ for o in meshes:
     })
 print("meshes in:", json.dumps(log["meshes_in"], ensure_ascii=False), flush=True)
 
-# Identify the head mesh: the one whose top (max Z) is highest and whose
-# vertex count is smaller (head 314k vs body 776k). Name from assemble.py is
-# 'head' / 'body' nodes.
+# Identify the head mesh for face protection.  Assembled characters have a
+# named head mesh; a normal single-mesh generation is its own head mesh.
 head = None
 for o in meshes:
     if "head" in o.name.lower():
         head = o
         break
 if head is None:
-    head = min(meshes, key=lambda o: len(o.data.vertices))
+    head = meshes[0] if len(meshes) == 1 else min(
+        meshes, key=lambda o: len(o.data.vertices))
 
 # Face center: centroid of the front-most cap (max X) in the upper region.
 # Blender coords after glTF import: forward = +X, up = +Z.
 mw = head.matrix_world
 verts = [(mw @ v.co) for v in head.data.vertices]
 max_x = max(v.x for v in verts)
-cap = [v for v in verts if v.x > max_x - 0.03 and v.z > 0.15]
+z_top = max(v.z for v in verts)
+cap = [v for v in verts if v.x > max_x - 0.03 and v.z > z_top - 0.22]
 if not cap:
     cap = [v for v in verts if v.x > max_x - 0.03]
 fc = Vector((
@@ -96,10 +98,23 @@ for i, w in nonzero:
 log["face_protect_verts"] = len(nonzero)
 print("face protect verts:", len(nonzero), flush=True)
 
-# Decimate ratios: head -> ~11k faces, body -> ~8.5k faces, total ~19.5k.
+# Decimate ratios.  Assembled head/body keeps the validated allocation
+# (head ~56% of the face budget for morph detail); a single mesh simply
+# targets TARGET_FACES overall.  Already-small inputs pass through.
+total_faces = sum(len(o.data.polygons) for o in meshes)
 ratios = {}
-for o in meshes:
-    ratios[o.name] = 0.0185 if o is head else 0.0057
+if total_faces <= TARGET_FACES:
+    ratios = {o.name: 1.0 for o in meshes}
+elif len(meshes) > 1 and any("head" in o.name.lower() for o in meshes):
+    for o in meshes:
+        share = 0.56 if o is head else 0.44 / max(len(meshes) - 1, 1)
+        ratios[o.name] = min(1.0, TARGET_FACES * share / max(len(o.data.polygons), 1))
+else:
+    for o in meshes:
+        ratios[o.name] = min(1.0, TARGET_FACES / max(total_faces, 1))
+log["target_faces"] = TARGET_FACES
+log["faces_in"] = total_faces
+log["ratios"] = ratios
 
 log["decimate"] = {}
 for o in meshes:
