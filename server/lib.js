@@ -15,12 +15,20 @@ const TRIPO_BIN = path.join(MVP_ROOT, 'tripo'); // 工具包内自带脚本，�
 const TRIPO_PY = path.join(TRIPO_BIN, 'tripo.py');
 const GEN_DECIMATE_PY = path.join(TRIPO_BIN, 'tripo_gen_decimate.py');
 const RIG_PY = path.join(TRIPO_BIN, 'tripo_rig.py');
+// 全自动 VRM 流水线脚本：kit 内在 tools/，内部 MVP 在同级 kit/tools/。
+const TOOLS_DIR = [path.join(MVP_ROOT, 'tools'),
+  path.join(MVP_ROOT, '..', 'kit', 'tools')]
+  .find(d => fs.existsSync(path.join(d, 'vrm_pipeline.py')))
+  || path.join(MVP_ROOT, 'tools');
+const PIPELINE_PY = path.join(TOOLS_DIR, 'vrm_pipeline.py');
 
-const TASK_STATUSES = ['queued', 'generating', 'decimating', 'rigging', 'done', 'failed'];
+const TASK_STATUSES = ['queued', 'generating', 'decimating', 'rigging', 'fix3', 'split', 'morph', 'spring', 'export', 'done', 'failed'];
 // 中文状态名（队列可见性用）
 const STATUS_LABEL = {
-  queued: '排队中', generating: '生成中', decimating: '减面中',
-  rigging: '绑骨中', done: '完成', failed: '失败',
+  queued: '排队中', generating: '生成中', decimating: '本地减面中',
+  rigging: '绑骨中', fix3: '裙摆修复中', split: '网格分割中',
+  morph: '表情/MToon 中', spring: '弹簧骨中', export: 'VRM 终检中',
+  done: '完成', failed: '失败',
 };
 
 function ensureDirs() {
@@ -98,6 +106,7 @@ function fileSizeMB(file) {
 module.exports = {
   MVP_ROOT, DATA_DIR, MODELS_DIR, UPLOADS_DIR, RUNS_DIR,
   TASKS_FILE, CHARS_FILE, TRIPO_BIN, TRIPO_PY, GEN_DECIMATE_PY, RIG_PY,
+  TOOLS_DIR, PIPELINE_PY,
   TASK_STATUSES, STATUS_LABEL,
   ensureDirs, readJson, writeJson, readTasks, writeTasks, readChars, writeChars,
   getTask, updateTask, getChar, upsertChar, nowIso, nowCst, countGlbFaces, fileSizeMB,
