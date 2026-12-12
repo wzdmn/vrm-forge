@@ -102,10 +102,11 @@ Tripo 国内站 1 积分 = 0.07 元：
 - **表情**：视线（头转 ±10°）可用，四个方向验证过；真眨眼 blink 和口型 aa / ih / ou / ee / oh 六个 morph 全部做成并验证通过（blink 眼部 2,158 px 变化，aa 嘴 + 下颌 249 px 变化，ih 76 px、ee 77 px、oh 176 px；ou 最弱只有 34 px，三轮加强后接受，动态播放时比静态差分更易读），见 `tools/segmentation/morph_export.py` 和 `docs/EXPRESSION-MTOON.md`。
 - **弹簧骨 + 碰撞体**：已完成并设为默认。双马尾各 4 节发骨、裙摆 6 根裙骨、身体 6 个球形碰撞体（编组 Body）；前俯 34° 定步长仿真发尾位移 0.031–0.034 m、裙骨转角 4.32°、回正后归零，全程无穿模（最小间隙 0.0115 m）；裙摆检查平均位移 0.0012（红线 0.003），fix3 未破坏；6 个 morph 全部保留。构建脚本见 `tools/segmentation/spring_bones.py`，详见 `docs/SPRING-BONES.md`。
 - **MToon 材质**：已完成并设为默认（shade 0.8，描边 0.01），渲染和裙摆复查都通过；脸在 MToon 下比 PBR 暗一档，是卡通阴影风格本身。
-- **裙摆**：VRM 导出后裙摆曾横向张开，已用 fix3（核心权重规则，只改 272 个顶点）修好，见 `docs/VRM-SKIRT-FIX.md`；自动化流水线每步自动跑检查点含裙摆复查。
+- **裙摆**：VRM 导出后裙摆曾横向张开，已用 fix3（核心权重规则，只改 272 个顶点）修好；2026-12-12 panel 规则泛化进通用 `skirt_fix.py`（发色盒+裙色推导、真手/袖保护、接缝切除），重污染绑骨的翼片也能修，检查点加 wing gate 量翼片。见 `docs/VRM-SKIRT-FIX.md`；自动化流水线每步自动跑检查点含裙摆复查。
 - **自动化适用范围**：自动参数推导只对正面、单网格、Mixamo 绑骨、有裙摆、有双马尾/长侧发的角色可靠；不符合会在对应步骤明确失败说明原因，不会静默导出错的 VRM。头身拼装双网格角色走 `*_asm.py` + 实测参数。
 - **手臂方向修正（2026-12-10）**：VRM 静置时双臂曾错 90°（左臂朝前、右臂朝后，肘部前后各偏 14 cm），根因是导出器按 +Z 是前方做 T-pose 归一化而 Tripo 模型面朝 +X；现导出前骨架绕 Y −90° 旋转再归一化，模型面朝 +Z，双臂水平对称（肘部肩旁 ±0.139 m），四面截图、裙摆（0.0012）、6 个 morph、弹簧骨、多动作（walk/run/jump）全部重验证通过，与修前一致。见 `docs/ARM-FIX.md`。
 - **run-02/03/04 已绑骨 + 出 VRM（2026-12-10，75 Tripo 积分）**：同一 −90° 修正经参数化脚本（`tools/segmentation/split_gen.py` / `morph_export_gen.py` / `spring_bones_gen.py`，脸部与发/裙参数由各角色 JSON 给出）应用到三个新角色，四面 T-pose 全部通过；run-02（Q 版）全项通过无弹簧骨，run-03（长外套）8 根弹簧运动验证通过，run-04（银发剑客）无弹簧骨。已知问题：run-03 长外套 T-pose 外张（fix4/fix5/part-level 三次权重尝试均失败，已回退 fix3，见 `docs/VRM-SKIRT-FIX.md`）；run-04 的剑 T-pose 下斜 across 身体、披风轻微外张；run-04 在 three-vrm 里只报 49 根骨（缺 3 根手指骨，导出 JSON 正常，手指渲染无碍）。
+- **薄荷双马尾全自动实测通过（2026-12-12，共 55 积分）**：全新立绘生成 30 → 本地减面 0 → 绑骨 25 → panel 修复（core 2,664 + panel 2,339 + 接缝切 488）→ 分割 → 六 morph → MToon → 弹簧骨 → VRM，检查点全过、四面 T-pose 正确、wing gate max 0.143、idle/run 弹簧运动验证通过，入库 MVP 角色库 `char-run-05`。见 `docs/VRM-PIPELINE.md`。
 - **头身拼装角色已走完全管线（2026-12-11，25 Tripo 积分）**：头/身分开生成拼装的 2 网格角色完成本地减面（上传上行约 38 KB/s 传不了 107 MB，改 Blender 本地减面 0 积分，19,520 面）→ Tripo 绑骨（25 积分，65 关节）→ 裙摆 panel 规则 + 接缝切除（切 142 三角形，19,378 面）→ 分割 → 六 morph → MToon → 弹簧骨 → VRM 导出，检查点全过、四面 T-pose 正确、裙摆复查 0.0014、idle/run 弹簧运动无穿模，入库 MVP 角色库。见 `docs/HEAD-BODY-PIPELINE.md`。
 - **背面/侧面**：run-01 至 run-04 四个角色均已四面截图验证（见 `docs/ARM-FIX.md`、`docs/BACKSIDE-CHECK.md`）。
 - **本地服务**：只监听 127.0.0.1，重启电脑后要重新启动；数据存在 `data/*.json`，没有数据库。
