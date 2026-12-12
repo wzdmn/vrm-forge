@@ -563,7 +563,15 @@ def check_fix3(path, ref):
                f"cut={rst['faces'] - cst['faces']}"),
         _check("positions untouched", pos_diff == 0.0,
                f"max pos diff={pos_diff:.2e}"),
-        _check("weights changed on 1-2000 verts", 1 <= len(changed) <= 2000,
+        # Cap raised 2000 -> 4000 (2026-12-12): the mint twin-tail live
+        # test changed 2,761 verts. Verified genuine contamination, not
+        # arms: changed verts are central (|z| median 0.05 vs 0.107 for
+        # genuine arm-dominant band verts) and 76% wine-red skirt colour
+        # by base-colour sampling; Tripo's skinner had blended ForeArm
+        # weight (median 0.42) across the whole skirt. run-01: 272,
+        # assembled: 759. The band/core checks below remain the real
+        # protection; this cap only catches a runaway rule.
+        _check("weights changed on 1-4000 verts", 1 <= len(changed) <= 4000,
                f"changed={len(changed)} verts (run-01 fix3: 272)"),
         _check("changed verts all in skirt band",
                len(changed) > 0 and int(in_band.sum()) == len(changed),
