@@ -242,19 +242,30 @@ for chain, segs in CHAINS.items():
     pts = [segs[0][0]] + [s[1] for s in segs]
     hair_points[chain] = pts
 n_hair = {}
+n_hair_skipped = 0
 for chain, bl_list in tail_bl.items():
     n_hair[chain] = 0
     for vi in bl_list:
+        # Position-based mapping can pull in arm/hand-dominant skin verts
+        # fused against the hair (mint twin-tail sheet, 2026-12-12);
+        # re-weighting those to a hair chain stretches them across the arm.
+        orig = current_weights(vi)
+        arm_w = sum(w for n, w in orig.items()
+                    if any(t in n for t in ("Arm", "Hand", "Shoulder")))
+        if arm_w > 0.5:
+            n_hair_skipped += 1
+            continue
         co = tuple(bco[vi])
         s = polyline_param(hair_points[chain], co)
         ws = chain_weights(s)
         set_weights(vi, {f"{chain}{i + 1}": ws[i] for i in range(3)})
         n_hair[chain] += 1
-print("HAIR re-weighted:", n_hair)
+print("HAIR re-weighted:", n_hair, "skipped arm-dominant:", n_hair_skipped)
 
 skirt_centers = [deg for _, _, _, deg in SKIRT_BONES]
 skirt_names = [n for n, _, _, _ in SKIRT_BONES]
 n_skirt = 0
+n_skirt_skipped = 0
 if SKIRT_BONES:
     ax, az = sk["axis"]
     for vi in skirt_bl:
@@ -272,13 +283,23 @@ if SKIRT_BONES:
         span = (c_hi - c_lo) % 360.0
         f = ((ang - c_lo) % 360.0) / span if span > 0 else 0.0
         orig = current_weights(vi)
+        # Skirt-part triangles can include arm/hand-dominant skin verts at
+        # the fused arm/skirt contact. Transferring those to skirt bones
+        # leaves them halfway between hand and skirt (blade sheet), so
+        # arm-dominant verts keep their original weights (same guard as
+        # spring_bones_asm.py; mint twin-tail 2026-12-12).
+        arm_w = sum(w for n, w in orig.items()
+                    if any(t in n for t in ("Arm", "Hand", "Shoulder")))
+        if arm_w > 0.5:
+            n_skirt_skipped += 1
+            continue
         total = sum(orig.values())
         new = {k: v * (1.0 - SKIRT_TRANSFER) for k, v in orig.items()}
         new[skirt_names[lo_i]] = new.get(skirt_names[lo_i], 0.0) + total * SKIRT_TRANSFER * (1.0 - f)
         new[skirt_names[hi_i]] = new.get(skirt_names[hi_i], 0.0) + total * SKIRT_TRANSFER * f
         set_weights(vi, new)
         n_skirt += 1
-print("SKIRT re-weighted:", n_skirt, "transfer frac:", SKIRT_TRANSFER)
+print("SKIRT re-weighted:", n_skirt, "skipped arm-dominant:", n_skirt_skipped, "transfer frac:", SKIRT_TRANSFER)
 
 # ---------- rest-pose check ----------
 after = evaluated_positions()
