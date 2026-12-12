@@ -115,3 +115,21 @@ ou 201 / ee 317 / oh 274；裙摆复查 mean 0.0019），auto_params 这次
 把 panel 规则泛化进 `skirt_fix.py`（用 auto_params 的发色盒 +
 裙色推导区分面板与手/袖，配接缝切除），本地重跑 fix3 起的
 步骤（0 积分，绑骨已付）再验四面。
+
+panel 泛化续跑记录（2026-12-12，0 Tripo 积分）：panel 规则 + hair
+extension + 接缝切除已泛化进通用 `tools/skirt_fix.py`（发色盒 +
+裙色原型自动推导，真手/袖肤/白保护，seed>50 才激活），spring
+裙骨/发链 reweight 加 arm-dominant 跳过护栏，检查点加 wing gate
+（带内最大边 ≤0.20、>0.15 边 ≤10）。薄荷双马尾本地重跑
+fix3 → split → morph/MToon → 弹簧骨 → 导出：core 2,664 + panel
+2,339（hair 1,823）+ 接缝切 488，19,012 面，检查点全 PASS，
+wing max 0.143 / >0.15 共 0（旧翼片 0.285 / 88），裙摆复查
+mean 0.0018；四面截图翼片消失、双臂水平、裙摆正常、双马尾垂落；
+morph 像素 blink 263 / aa 239 / ih 243 / ou 218 / ee 242 /
+oh 232（全身框，back 基线约 176）；idle（fade 0.3 s）发尾 lag
+0.0257/0.0104 m、转角 5.70°/2.79°，run×2（fade 0.3 s）lag
+0.1106/0.0775 m、转角 30.81°/36.83°、裙骨转角 3.36°/3.26°，
+发尾最小间隙 ≥0.013 m。回归 run-01 改 272 顶点 panel 未激活；
+拼装版 core 615 + panel 83 + 接缝切 84。角色入库 MVP
+`char-run-05`（角色库 6 个）。全自动链路至此完整实测通过：
+55 积分（生成 30 + 本地减面 0 + 绑骨 25）。
