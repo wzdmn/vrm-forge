@@ -305,15 +305,22 @@ for chain, segs in CHAINS.items():
     pts = [segs[0][0]] + [s[1] for s in segs]
     hair_points[chain] = pts
 n_hair = {}
+n_hair_skipped = 0
 for chain, bl_list in tail_bl.items():
     n_hair[chain] = 0
     for obj, vi in bl_list:
+        orig = current_weights(obj, vi)
+        arm_w = sum(w for n, w in orig.items()
+                    if any(t in n for t in ("Arm", "Hand", "Shoulder")))
+        if arm_w > 0.5:
+            n_hair_skipped += 1
+            continue
         co = tuple(obj_bco[obj.name][vi])
         s = polyline_param(hair_points[chain], co)
         ws = chain_weights(s)
         set_weights(obj, vi, {f"{chain}{i + 1}": ws[i] for i in range(3)})
         n_hair[chain] += 1
-print("HAIR re-weighted:", n_hair)
+print("HAIR re-weighted:", n_hair, "skipped arm-dominant:", n_hair_skipped)
 
 skirt_centers = [deg for _, _, _, deg in SKIRT_BONES]
 skirt_names = [n for n, _, _, _ in SKIRT_BONES]
