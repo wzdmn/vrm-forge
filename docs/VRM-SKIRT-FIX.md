@@ -131,3 +131,37 @@ T-pose 抬臂都会拖/拉这块布。权重编辑只能把 artifacts 挪地方�
 run-04 同类问题：剑在 T-pose 下斜 across 身体（手权重刚性道具跟手臂转），
 外套/披风轻微外张；按颜色+手臂权重找剑会把外套深色金边也圈进来（1,219
 个候选遍布躯干），未做重权重，保持 fix3 版。
+
+## panel 规则泛化（2026-12-12，薄荷双马尾 run-05，0 Tripo 积分）
+
+通用 `tools/skirt_fix.py` 已从 core 规则扩为 core + panel + hair
+extension + 接缝切除，拼装版 `skirt_fix_asm.py` 的 navy 硬编码颜色被
+自动推导替代：
+
+- 发色盒：Head 主导、法线 x<0.2、Y>neck 的顶点颜色中位数 ±容差。
+- 裙色原型：core candidate 与 Hips/UpLeg 主导裙带顶点采样，排除发色/
+  肤色后量化取覆盖 85% 的原型，距离 <62 判裙色。
+- panel candidate：裙带 Y 0.36–0.62、arm>0.5、core<0.10、主导关节
+  ForeArm/Hand/手指（限制主导关节可避免 run-01 上臂权重的马尾被整片
+  误判）。seed 须非肤/白且满足发色、裙色、离手臂骨 >0.04，或暗色/
+  非肤白且离手臂 >0.025；再沿三角邻接传播。seed>50 才激活 panel，
+  run-01 seed 33 不激活、仍只改 core 272 顶点。
+- 真手/袖保护：肤/白 + ForeArm/Hand 主导永不进 panel、永不 seed；
+  core 规则只保护肤/白且离手臂骨链 ≤0.032 的顶点（前臂表面可为
+  UpLeg 主导，保护太宽会留下裙面手臂权重）。薄荷角色最终被改的
+  肤/白 ForeArm/Hand 顶点为 0。
+- hair extension：panel 激活后，Y 0.18–0.90 发色 ForeArm/Hand 主导
+  顶点转 Head；另加 Y≥0.65 肘以上肤/白 ForeArm/Hand 顶点（实测 121
+  个全 LeftHand 主导，是肤色纹理的头发表面，不是手）。
+- 权重去向：hair panel → Head；裙/其他 panel → Hips + 同侧 UpLeg；
+  core 按原非手臂权重比例。接缝切除删除连接 fixed 顶点与仍带
+  arm>0.10 顶点的三角形。
+- spring 阶段补两道 arm-dominant 护栏（gen/asm/旧版一致）：裙骨
+  reweight 与发链 reweight 都跳过 arm>0.5 顶点——位置映射会把贴着
+  裙/发的手部皮肤顶点圈进来，转过去会拉成斜片。
+
+薄荷角色实测：core 2,664 + panel 2,339（hair 1,823）+ 接缝切 488，
+19,012 面；fix3/split/morph/spring/export 检查点全 PASS；四面
+T-pose 翼片消失、双臂水平、裙摆正常、双马尾垂落，入库
+`char-run-05`。回归：run-01 core 272、panel 未激活；拼装角色
+core 615 + panel 83（hair 70）+ 接缝切 84，fix3 PASS。
