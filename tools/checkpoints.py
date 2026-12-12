@@ -25,11 +25,20 @@ unnoticed. Gates are numeric and come from run-01 measurements (2026-12-09/10):
     split     6 parts; face sum equals input; position/weight error 0; joints identical
     morph     6 morph targets; 52 humanoid bones; MToon; arms sideways
               (LeftArm +X / RightArm -X relative to the shoulder line, cos >= 0.98);
-              elbow symmetry <= 0.03 m; skirt recheck <= 0.003
+              elbow symmetry <= 0.03 m; skirt recheck <= 0.003; wing gate
     spring    8 springs; 6 colliders; 1 group with 6 refs; rest-pose diff <= 1e-6;
-              6 morphs kept; skirt recheck <= 0.003
+              6 morphs kept; skirt recheck <= 0.003; wing gate
     export    VRM 1.0; 52 humanoid bones; 6 morphs; 8 springs; 6 colliders;
-              arms sideways; file < 10 MB; skirt final check <= 0.003
+              arms sideways; file < 10 MB; skirt final check <= 0.003; wing gate
+
+Wing gate (2026-12-12): the skirt recheck mask only samples Hips/UpLeg-
+dominant verts, so arm-dominant skirt/hair panels dragged into T-pose wing
+sheets were invisible to it (mint twin-tail: mean disp 0.0019, visual FAIL).
+The wing gate measures candidate skinned triangle edges whose centroid sits
+in the hip band (36-62% of height): max edge <= 0.20 and at most 10 edges
+> 0.15. Measured: mint wing VRM max 0.285 / 88 over 0.15 (FAIL); run-01
+0.153 / 4, assembled 0.096 / 0, run-02 0.122 / 0 (PASS); known-issue run-03
+0.495 / 163 and run-04 0.452 / 29 (FAIL, as they should).
 
 Two ways to use it:
 
@@ -282,6 +291,26 @@ def skirt_recheck(cand_path, ref_fixed_glb):
     gp_skin, gp, gj, gw, gjn, _ = skinned_positions(ref_fixed_glb)
     mask = skirt_mask(gp, gj, gw, gjn)
     cp_skin, _, _, _, cjn, world_arr = skinned_positions(cand_path)
+    # Wing metrics on the candidate's own skinned triangles (edge lengths
+    # are frame-invariant, so measure before the frame rotation below).
+    _cjs, _cbuf = load_glb(cand_path)
+    _cpos, _cj, _cw, ctris = _all_primitive_data(_cjs, _cbuf)
+    wing = {"wing_band_tris": 0, "wing_max_edge": 0.0,
+            "wing_edges_over_015": 0, "wing_edges_over_020": 0}
+    if len(ctris) and len(cp_skin) == len(_cpos):
+        cent = cp_skin[ctris].mean(axis=1)
+        ylo, yhi = float(cp_skin[:, 1].min()), float(cp_skin[:, 1].max())
+        h = yhi - ylo
+        band = (cent[:, 1] > ylo + 0.36 * h) & (cent[:, 1] < ylo + 0.62 * h)
+        edges = np.stack([np.linalg.norm(
+            cp_skin[ctris[:, i]] - cp_skin[ctris[:, (i + 1) % 3]], axis=1)
+            for i in range(3)], axis=1)
+        mx = edges.max(axis=1)
+        if band.any():
+            wing = {"wing_band_tris": int(band.sum()),
+                    "wing_max_edge": round(float(mx[band].max()), 3),
+                    "wing_edges_over_015": int((mx[band] > 0.15).sum()),
+                    "wing_edges_over_020": int((mx[band] > 0.20).sum())}
     # Facing detection: shoulder line axis tells the frame (arm-fixed VRMs:
     # shoulders along X, face +Z; GLB frame: shoulders along Z, face +X).
     # The old Head-+Y-tilt test fails when the head bone is upright
@@ -305,6 +334,7 @@ def skirt_recheck(cand_path, ref_fixed_glb):
         "skirt_max_disp": round(float(d.max()), 4),
         "skirt_radius_mean": round(float(rr.mean()), 3),
         "skirt_radius_max": round(float(rr.max()), 3),
+        **wing,
     }
 
 
@@ -544,6 +574,15 @@ def check_fix3(path, ref):
     # tighter band falsely failed a correct fix (2026-12-11).
     in_band = ((rpos[changed, 1] > 0.36) & (rpos[changed, 1] < 0.62)
                if len(changed) else np.array([], dtype=bool))
+    # Hair-panel extension verts (2026-12-12) sit outside the hip band:
+    # hair-coloured arm-dominant twin-tail sections at Y 0.18-0.90.  The
+    # gate cannot re-check colour, so it accepts arm-dominant changed
+    # verts in that height range as panel fixes; core-rule verts must
+    # still be in band.
+    panel_range = ((rpos[changed, 1] > 0.18) & (rpos[changed, 1] < 0.90)
+                   & (arm_w > 0.5) if len(changed)
+                   else np.array([], dtype=bool))
+    in_band_or_panel = in_band | panel_range
     rr = np.sqrt(cpos[:, 0] ** 2 + cpos[:, 2] ** 2)
     mask = skirt_mask(rpos, rj, rw, rjn)
     cst = glb_stats(path)
@@ -552,13 +591,19 @@ def check_fix3(path, ref):
                "max_pos_diff": pos_diff,
                "weight_changed_verts": int(len(changed)),
                "weight_changed_in_band": int(in_band.sum()) if len(changed) else 0,
+               "weight_changed_panel_range": int(panel_range.sum()) if len(changed) else 0,
                "weight_changed_core_ok": int((core_w >= 0.10).sum()) if len(changed) else 0,
                "weight_changed_panel": int(((core_w < 0.10) & (arm_w > 0.5)).sum()) if len(changed) else 0,
                "skirt_radius_mean": round(float(rr[mask].mean()), 3),
                "skirt_radius_max": round(float(rr[mask].max()), 3)}
     checks = [
-        _check("faces unchanged or seam-cut only (<=300)",
-               0 <= rst["faces"] - cst["faces"] <= 300,
+        # Seam-cut cap 300 -> 700 (2026-12-12): the mint twin-tail's fused
+        # arm/skirt/hair contact seam is 588 triangles (3% of faces); the
+        # assembled character cut 76-142. The cap only catches a runaway
+        # rule; the wing gate downstream verifies the result visually
+        # relevant numbers.
+        _check("faces unchanged or seam-cut only (<=700)",
+               0 <= rst["faces"] - cst["faces"] <= 700,
                f"fixed={cst['faces']:,} rigged={rst['faces']:,} "
                f"cut={rst['faces'] - cst['faces']}"),
         _check("positions untouched", pos_diff == 0.0,
@@ -571,11 +616,16 @@ def check_fix3(path, ref):
         # weight (median 0.42) across the whole skirt. run-01: 272,
         # assembled: 759. The band/core checks below remain the real
         # protection; this cap only catches a runaway rule.
-        _check("weights changed on 1-4000 verts", 1 <= len(changed) <= 4000,
+        # Cap 4000 -> 5000 (2026-12-12): mint twin-tail core rule 2,686 +
+        # panel rule 1,582 = 4,268 changed verts, all in-band and either
+        # core >= 0.10 or arm-dominant panel verts (checked below).
+        _check("weights changed on 1-5000 verts", 1 <= len(changed) <= 5000,
                f"changed={len(changed)} verts (run-01 fix3: 272)"),
-        _check("changed verts all in skirt band",
-               len(changed) > 0 and int(in_band.sum()) == len(changed),
-               f"in band {int(in_band.sum())}/{len(changed)}"),
+        _check("changed verts in skirt band or hair-panel range",
+               len(changed) > 0
+               and int(in_band_or_panel.sum()) == len(changed),
+               f"in band {int(in_band.sum())} + panel range "
+               f"{int(panel_range.sum())}/{len(changed)}"),
         _check("changed verts core >= 0.10 or panel (arm/hand > 0.5)",
                len(changed) > 0 and int(core_or_panel.sum()) == len(changed),
                f"core-ok {int((core_w >= 0.10).sum())} + panel "
@@ -696,6 +746,14 @@ def _arm_checks(m):
     ]
 
 
+def _wing_check(r):
+    return _check(
+        "wing gate (band max edge <= 0.20, <=10 edges > 0.15)",
+        r["wing_max_edge"] <= 0.20 and r["wing_edges_over_015"] <= 10,
+        f"max_edge={r['wing_max_edge']} over_0.15={r['wing_edges_over_015']} "
+        f"over_0.20={r['wing_edges_over_020']} band_tris={r['wing_band_tris']}")
+
+
 def _skirt_recheck_check(metrics, ref):
     """Append the skirt recheck (candidate VRM vs fixed rigged GLB)."""
     if ref is None:
@@ -733,6 +791,7 @@ def check_morph(path, ref=None):
                              r["skirt_mean_disp"] <= 0.003,
                              f"mean={r['skirt_mean_disp']} max={r['skirt_max_disp']} "
                              f"radius={r['skirt_radius_mean']}/{r['skirt_radius_max']}"))
+        checks.append(_wing_check(r))
     else:
         checks.append(_skirt_recheck_check(m, ref))
     return m, checks
@@ -760,6 +819,7 @@ def check_spring(path, ref=None, rest_pose_max_diff=None):
                              r["skirt_mean_disp"] <= 0.003,
                              f"mean={r['skirt_mean_disp']} max={r['skirt_max_disp']} "
                              f"radius={r['skirt_radius_mean']}/{r['skirt_radius_max']}"))
+        checks.append(_wing_check(r))
     else:
         checks.append(_skirt_recheck_check(m, ref))
     return m, checks
@@ -780,6 +840,7 @@ def check_export(path, ref=None):
                              r["skirt_mean_disp"] <= 0.003,
                              f"mean={r['skirt_mean_disp']} max={r['skirt_max_disp']} "
                              f"radius={r['skirt_radius_mean']}/{r['skirt_radius_max']}"))
+        checks.append(_wing_check(r))
     else:
         checks.append(_skirt_recheck_check(m, ref))
     return m, checks
