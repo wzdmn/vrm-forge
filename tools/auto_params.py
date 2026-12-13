@@ -325,9 +325,9 @@ def derive_spring_params(fixed_glb, workdir):
     radius = np.sqrt(rel_x ** 2 + rel_z ** 2)
     angle = (np.degrees(np.arctan2(rel_z, rel_x)) + 360) % 360
     tail_r = {}
-    for deg in (0, 60, 120, 180, 240, 300):
+    for deg in (0, 45, 90, 135, 180, 225, 270, 315):
         diff = np.minimum(np.abs(angle - deg), 360 - np.abs(angle - deg))
-        band = radius[diff <= 30]
+        band = radius[diff <= 22.5]
         tail_r[str(deg)] = round(
             float(np.percentile(band, 88)) if len(band) >= 10
             else float(np.percentile(radius, 88)), 4)
