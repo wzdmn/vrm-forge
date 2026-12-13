@@ -54,7 +54,7 @@
   </div>
   <div id="expr-row" style="display:none">
     <span class="hint">表情</span>
-    <button data-expr="blink">眨眼</button><button data-expr="aa">aa</button><button data-expr="ih">ih</button><button data-expr="ou">ou</button><button data-expr="ee">ee</button><button data-expr="oh">oh</button><button data-expr="">复位</button>
+    <button data-expr="blink">眨眼</button><button data-expr="blinkLeft">左眨眼</button><button data-expr="blinkRight">右眨眼</button><button data-expr="aa">aa</button><button data-expr="ih">ih</button><button data-expr="ou">ou</button><button data-expr="ee">ee</button><button data-expr="oh">oh</button><button data-expr="">复位</button>
   </div>
   <div style="margin-top:8px">
     <div class="row"><b>模型</b><span id="info-model">—</span></div>
@@ -265,10 +265,10 @@ async function loadModel(kind) {
   }
 }
 
-const EXPRESSIONS = ['blink', 'aa', 'ih', 'ou', 'ee', 'oh'];
+const EXPRESSIONS = ['blink', 'blinkLeft', 'blinkRight', 'aa', 'ih', 'ou', 'ee', 'oh'];
 function setExpression(name) {
   if (!currentVrm || !currentVrm.expressionManager) return;
-  for (const e of EXPRESSIONS) currentVrm.expressionManager.setValue(e, e === name ? 1 : 0);
+  for (const e of EXPRESSIONS) { try { currentVrm.expressionManager.setValue(e, e === name ? 1 : 0); } catch (_) {} }
   currentVrm.update(0);
   window.__expression = name || null;
   document.querySelectorAll('#expr-row button').forEach(b =>
