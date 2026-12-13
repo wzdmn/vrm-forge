@@ -23,13 +23,22 @@ unnoticed. Gates are numeric and come from run-01 measurements (2026-12-09/10):
               positions (0.0000) by construction, so a displacement check
               here would pass vacuously and catch nothing.
     split     6 parts; face sum equals input; position/weight error 0; joints identical
-    morph     6 morph targets; 52 humanoid bones; MToon; arms sideways
+    morph     7 morph targets (blinkLeft/blinkRight/aa/ih/ou/ee/oh);
+              52 humanoid bones; MToon; arms sideways
               (LeftArm +X / RightArm -X relative to the shoulder line, cos >= 0.98);
-              elbow symmetry <= 0.03 m; skirt recheck <= 0.003; wing gate
-    spring    8 springs; 6 colliders; 1 group with 6 refs; rest-pose diff <= 1e-6;
-              6 morphs kept; skirt recheck <= 0.003; wing gate
-    export    VRM 1.0; 52 humanoid bones; 6 morphs; 8 springs; 6 colliders;
-              arms sideways; file < 10 MB; skirt final check <= 0.003; wing gate
+              elbow symmetry <= 0.03 m; skirt recheck <= 0.003; wing gate;
+              expressions bound via the 26-key registry (8 presets +
+              winkLeft/winkRight/halfBlink customs)
+    spring    P0 layout: 2 hair + 8 skirt springs, 14 colliders
+              (4 body spheres + 2 thigh capsules + 8 ball walls),
+              9 collider groups, no spring center, root-hard/tip-soft
+              parameter gradient, physics measured gate (90-frame
+              sinusoidal parent perturbation + settle, tools/
+              spring_physics.py); rest-pose diff <= 1e-6; 7 morphs kept;
+              skirt recheck <= 0.003; wing gate
+    export    VRM 1.0; 52 humanoid bones; 7 morphs; P0 spring layout +
+              physics gate as above; arms sideways; file < 10 MB;
+              skirt final check <= 0.003; wing gate
 
 Wing gate (2026-12-12): the skirt recheck mask only samples Hips/UpLeg-
 dominant verts, so arm-dominant skirt/hair panels dragged into T-pose wing
@@ -376,6 +385,36 @@ def vrm_analysis(path):
     elbow_l = float((le - ls) @ left_dir)
     elbow_r = float((re - rs) @ left_dir)
     presets = sorted(vrm.get("expressions", {}).get("preset", {}).keys())
+    customs = sorted(vrm.get("expressions", {}).get("custom", {}).keys())
+    target_names = []
+    for p in prims:
+        target_names.append(
+            (p.get("extras") or {}).get("targetNames") or [])
+    spring_detail = []
+    for s in sb.get("springs", []):
+        joints = s.get("joints", [])
+        spring_detail.append({
+            "name": s.get("name"),
+            "center": s.get("center"),
+            "joints": len(joints),
+            "stiffness": [round(float(j.get("stiffness", 0)), 3)
+                          for j in joints],
+            "drag": [round(float(j.get("dragForce", 0)), 3)
+                     for j in joints],
+            "gravity": [round(float(j.get("gravityPower", 0)), 3)
+                        for j in joints],
+            "collider_groups": len(s.get("colliderGroups", [])),
+        })
+    collider_shapes = []
+    for c in sb.get("colliders", []):
+        shape = c.get("shape", {})
+        kind = "capsule" if "capsule" in shape else "sphere"
+        collider_shapes.append({
+            "node": js["nodes"][c["node"]].get("name", "")
+            if "node" in c else "",
+            "kind": kind,
+            "radius": round(float(shape.get(kind, {}).get("radius", 0)), 4),
+        })
     return {
         "spec_version": vrm.get("specVersion"),
         "human_bones": len(hb),
@@ -393,6 +432,10 @@ def vrm_analysis(path):
         "elbow_offset_right": round(elbow_r, 3),
         "elbow_sym_diff": round(abs(elbow_l + elbow_r), 3),
         "expr_presets": presets,
+        "expr_customs": customs,
+        "morph_target_names": target_names,
+        "spring_detail": spring_detail,
+        "collider_shapes": collider_shapes,
         "size_mb": round(os.path.getsize(path) / 1e6, 2),
     }
 
@@ -762,28 +805,48 @@ def _skirt_recheck_check(metrics, ref):
     return None  # filled in by callers that run skirt_recheck
 
 
+MORPH_TARGET_NAMES = ["blinkLeft", "blinkRight", "aa", "ih", "ou",
+                      "ee", "oh"]
+
+
 def _morph_common(path, ref):
     m = vrm_analysis(path)
+    names_ok = all(sorted(names) == sorted(MORPH_TARGET_NAMES)
+                   for names in m["morph_target_names"]) \
+        if m["morph_target_names"] and all(m["morph_target_names"]) \
+        else None
     checks = [
         _check("VRM spec 1.0", m["spec_version"] == "1.0",
                f"spec={m['spec_version']}"),
         _check("humanoid bones == 52", m["human_bones"] == 52,
                f"bones={m['human_bones']}"),
-        _check("morph targets == 6", m["morph_targets_min"] == 6
+        _check("morph targets == 7", m["morph_targets_min"] == 7
                and len(set(m["morph_targets"])) == 1,
-               f"targets/prim={m['morph_targets']}"),
+               f"targets/prim={m['morph_targets']} "
+               f"(pre-P0 products have 6; re-export with the current "
+               f"pipeline)"),
         _check("MToon material", m["mtoon_materials"] >= 1,
                f"mtoon_mats={m['mtoon_materials']}"),
     ]
+    if names_ok is not None:
+        checks.append(_check(
+            "morph target names blinkLeft/blinkRight/aa/ih/ou/ee/oh",
+            names_ok, f"names={m['morph_target_names']}"))
     checks += _arm_checks(m)
     return m, checks
 
 
 def check_morph(path, ref=None):
     m, checks = _morph_common(path, ref)
-    need = {"blink", "aa", "ih", "ou", "ee", "oh"}
-    checks.append(_check("6 expressions bound", need <= set(m["expr_presets"]),
+    need = {"blink", "blinkLeft", "blinkRight",
+            "aa", "ih", "ou", "ee", "oh"}
+    checks.append(_check("8 expression presets bound",
+                         need <= set(m["expr_presets"]),
                          f"presets={m['expr_presets']}"))
+    need_custom = {"winkLeft", "winkRight", "halfBlink"}
+    checks.append(_check("registry customs bound",
+                         need_custom <= set(m["expr_customs"]),
+                         f"customs={m['expr_customs']}"))
     if ref is not None:
         r = skirt_recheck(path, ref)
         m.update(r)
@@ -797,16 +860,120 @@ def check_morph(path, ref=None):
     return m, checks
 
 
+def _spring_layout_checks(path, m):
+    """P0 spring layout + gradient + center + physics measured gate.
+
+    Counts are derived from the spring names so a hair-only product
+    still validates, but a skirt product must have the full
+    8-direction layout: colliders = 4 body spheres + 2 thigh capsules
+    + 1 ball wall per skirt chain; groups = Body + 1 per skirt chain.
+    Pre-P0 products (8 springs / 6 colliders / centers set) fail here
+    with a re-export message instead of silently passing structure.
+    """
+    detail = m["spring_detail"]
+    skirt = [s for s in detail if (s["name"] or "").startswith("Skirt")]
+    hair = [s for s in detail if not (s["name"] or "").startswith("Skirt")]
+    shapes = m["collider_shapes"]
+    capsules = [c for c in shapes if c["kind"] == "capsule"]
+    walls = [c for c in shapes
+             if c["kind"] == "sphere" and c["radius"] > 0.3]
+    checks = []
+    legacy = (len(detail) == 8 and len(shapes) == 6
+              and any(s["center"] is not None for s in detail))
+    checks.append(_check(
+        "P0 spring layout (not pre-P0 8 springs/6 colliders/center)",
+        not legacy,
+        "pre-P0 layout detected; re-export with the current pipeline"
+        if legacy else f"springs={len(detail)} colliders={len(shapes)}"))
+    checks.append(_check(
+        "skirt springs == 8 directions (or none)",
+        len(skirt) in (0, 8),
+        f"skirt={len(skirt)} hair={len(hair)} "
+        f"names={[s['name'] for s in detail]}"))
+    expected_colliders = 4 + (2 + len(skirt) if skirt else 0)
+    checks.append(_check(
+        "colliders == 4 body + 2 thigh capsules + 1 wall/skirt chain",
+        len(shapes) == expected_colliders,
+        f"colliders={len(shapes)} expected={expected_colliders} "
+        f"capsules={len(capsules)} walls={len(walls)}"))
+    checks.append(_check(
+        "thigh capsules on UpLegs, walls R~0.45 on Hips",
+        (not skirt) or (len(capsules) == 2
+                        and all("UpLeg" in c["node"] for c in capsules)
+                        and len(walls) == len(skirt)
+                        and all(c["node"].endswith("Hips") for c in walls)),
+        f"capsules={[(c['node'], c['radius']) for c in capsules]} "
+        f"walls={[(c['node'], c['radius']) for c in walls]}"))
+    groups = m["collider_groups"]
+    checks.append(_check(
+        "collider groups == Body + 1 per skirt chain",
+        len(groups) == 1 + len(skirt),
+        f"groups={groups}"))
+    centers = [s["name"] for s in detail if s["center"] is not None]
+    checks.append(_check(
+        "no spring center (center cancels inertia)",
+        not centers, f"centers set on: {centers or 'none'}"))
+    # root-hard / tip-soft gradient + skirt gravity discipline
+    grad_bad = []
+    for s in detail:
+        stiff = s["stiffness"]
+        if len(stiff) >= 2 and not stiff[0] > stiff[-1]:
+            grad_bad.append(f"{s['name']} stiffness {stiff}")
+        if (s["name"] or "").startswith("Skirt") \
+                and any(g > 0.1 for g in s["gravity"]):
+            grad_bad.append(f"{s['name']} gravity {s['gravity']}")
+    checks.append(_check(
+        "parameter gradient root-hard/tip-soft, skirt gravity <= 0.1",
+        not grad_bad, f"bad: {grad_bad or 'none'}"))
+    # physics measured gate
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from spring_physics import physics_metrics
+        phys = physics_metrics(path)
+    except Exception as exc:  # gate must fail loudly, never skip
+        checks.append(_check("physics measured gate", False,
+                             f"simulation crashed: {exc}"))
+        return checks, {}
+    m_phys = {"hair": phys["hair"], "skirt": phys["skirt"]}
+    checks.append(_check("physics finite (no explosion/NaN)",
+                         phys["finite"]
+                         and all(s["max_disp_overall"] <= 0.30
+                                 for s in phys["per_spring"]),
+                         f"max overall="
+                         f"{max(s['max_disp_overall'] for s in phys['per_spring'])}"))
+    if phys["hair"]:
+        h = phys["hair"]
+        checks.append(_check(
+            "hair physics alive (max disp >= 0.010)",
+            h["min_max_disp"] >= 0.010,
+            f"hair max_disp min={h['min_max_disp']} "
+            f"max={h['max_max_disp']}"))
+        checks.append(_check(
+            "hair settles (residual <= 0.025, clearance >= -0.006)",
+            h["max_residual"] <= 0.025 and h["min_clearance"] >= -0.006,
+            f"residual={h['max_residual']} "
+            f"clearance={h['min_clearance']}"))
+    if phys["skirt"]:
+        s = phys["skirt"]
+        checks.append(_check(
+            "skirt physics alive (max disp >= 0.004)",
+            s["min_max_disp"] >= 0.004,
+            f"skirt max_disp min={s['min_max_disp']} "
+            f"max={s['max_max_disp']}"))
+        checks.append(_check(
+            "skirt settles, no leg penetration "
+            "(residual <= 0.025, clearance >= -0.006)",
+            s["max_residual"] <= 0.025 and s["min_clearance"] >= -0.006,
+            f"residual={s['max_residual']} "
+            f"clearance={s['min_clearance']}"))
+    return checks, m_phys
+
+
 def check_spring(path, ref=None, rest_pose_max_diff=None):
     m, checks = _morph_common(path, ref)
-    checks.append(_check("springs == 8", m["springs"] == 8,
-                         f"springs={m['springs']} joints={m['spring_joints']}"))
-    checks.append(_check("colliders == 6", m["colliders"] == 6,
-                         f"colliders={m['colliders']}"))
-    groups = m["collider_groups"]
-    checks.append(_check("1 collider group, 6 refs",
-                         len(groups) == 1 and groups[0][1] == 6,
-                         f"groups={groups}"))
+    layout_checks, phys = _spring_layout_checks(path, m)
+    checks += layout_checks
+    m["physics"] = phys
     if rest_pose_max_diff is not None:
         m["rest_pose_max_diff"] = rest_pose_max_diff
         checks.append(_check("rest-pose diff <= 1e-6",
@@ -827,10 +994,9 @@ def check_spring(path, ref=None, rest_pose_max_diff=None):
 
 def check_export(path, ref=None):
     m, checks = _morph_common(path, ref)
-    checks.append(_check("springs == 8", m["springs"] == 8,
-                         f"springs={m['springs']}"))
-    checks.append(_check("colliders == 6", m["colliders"] == 6,
-                         f"colliders={m['colliders']}"))
+    layout_checks, phys = _spring_layout_checks(path, m)
+    checks += layout_checks
+    m["physics"] = phys
     checks.append(_check("file < 10 MB", m["size_mb"] < 10,
                          f"size={m['size_mb']} MB"))
     if ref is not None:
