@@ -2,6 +2,28 @@
 Input blend must come from morph_export_gen.py (arm-fixed, model faces glTF +Z).
 Chains and skirt/coat bones are specified in ORIGINAL glTF coords in the params
 JSON and converted to arm-fixed Blender coords as (bx,by,bz)=(-gz,-gx,gy).
+
+P0 layout (2026-12-13):
+* skirt chains in 8 directions (angles come from tail_r_by_angle keys;
+  legacy 6-direction params still work),
+* root-hard / tip-soft parameter gradients (skirt stiffness 2.2->1.2,
+  drag 0.65->0.55, gravity 0.06; hair stiffness 1.4->0.7, drag
+  0.50->0.35, gravity 0.15),
+* no spring center (a center cancels inertia; the physics gate in
+  checkpoints.py fails any spring that sets one),
+* collision: hair springs collide with a Body group of spheres
+  (Hips/Spine/arms); each skirt chain collides only with the two thigh
+  capsules (10%-88% of the thigh segment, r=0.055) plus its own ball
+  wall -- a sphere of R=0.45 whose centre sits inward of the hem so
+  the wall surface rests hit_radius+0.012 inside the hem ring and
+  blocks inward swing before the skirt reaches the legs.  Skirt chains
+  do not collide with each other.
+
+Collider offsets are Blender bone-local coordinates
+(bone.matrix_local.inverted() @ desired point); verified 2026-12-13
+that the VRM add-on exports them so the JSON world position lands
+exactly on the desired point.
+
 Usage: blender -b --python spring_bones_gen.py -- <params.json>
 0 Tripo credits. Works on a copy; input blend is never modified."""
 import bpy, sys, os, json, math
@@ -49,8 +71,6 @@ for name, pts in P.get("hair_chains", {}).items():
 tail_bl = {}  # chain -> [blender vert idx]
 if CHAINS:
     import struct as _st
-    from PIL import Image as _Image
-    import io as _io
     hs = P["hair_selector"]
     if hs.get("part_hair"):
         # Auto pipeline: split hair-part verts are the reliable selector
@@ -86,10 +106,27 @@ if CHAINS:
         mat = js["materials"][0]
         img = js["images"][js["textures"][mat["pbrMetallicRoughness"]["baseColorTexture"]["index"]]["source"]]
         bv = js["bufferViews"][img["bufferView"]]
-        im = _Image.open(_io.BytesIO(binchunk[bv.get("byteOffset", 0):bv.get("byteOffset", 0) + bv["byteLength"]])).convert("RGB")
-        W, H = im.size
-        carr = np.asarray(im).astype(int)
-        cu = np.clip((fuv[:, 0] * W).astype(int), 0, W - 1); cv = np.clip((fuv[:, 1] * H).astype(int), 0, H - 1)
+        # Decode the embedded texture with Blender's own image loader
+        # (no PIL dependency: portable Blender does not ship it).
+        # Blender pixels are float RGBA, row 0 at the bottom; glTF UV
+        # v=0 is the top row, hence the flipped row index.
+        _tmp_img = os.path.join(WORKDIR, "_hair_selector_tex.bin")
+        with open(_tmp_img, "wb") as _f:
+            _f.write(binchunk[bv.get("byteOffset", 0):
+                              bv.get("byteOffset", 0) + bv["byteLength"]])
+        _bimg = bpy.data.images.load(_tmp_img)
+        # Non-Color keeps raw sRGB byte values (the colour box was
+        # derived from sRGB sampling in auto_params.py); the default
+        # sRGB->linear conversion would darken every sample.
+        _bimg.colorspace_settings.name = 'Non-Color'
+        W, H = _bimg.size
+        _px = np.empty(W * H * 4, dtype=np.float32)
+        _bimg.pixels.foreach_get(_px)
+        carr = (_px.reshape(H, W, 4)[:, :, :3] * 255.0).astype(int)
+        bpy.data.images.remove(_bimg)
+        os.remove(_tmp_img)
+        cu = np.clip((fuv[:, 0] * W).astype(int), 0, W - 1)
+        cv = np.clip(((1.0 - fuv[:, 1]) * H).astype(int), 0, H - 1)
         fcols = carr[cv, cu]
         cb = hs["color_box"]
         col_ok = ((fcols[:, 0] >= cb[0]) & (fcols[:, 0] <= cb[1]) & (fcols[:, 1] >= cb[2]) & (fcols[:, 1] <= cb[3]) &
@@ -125,6 +162,10 @@ if CHAINS:
         print(f"  chain {n}: {len(idxs)} glTF verts -> {len(tail_bl[n])} Blender verts")
 
 # ---------- skirt/coat verts ----------
+SKIRT_NAMES = {0: "SkirtFront", 45: "SkirtFrontR", 60: "SkirtFrontR",
+               90: "SkirtRight", 120: "SkirtBackR", 135: "SkirtBackR",
+               180: "SkirtBack", 225: "SkirtBackL", 240: "SkirtBackL",
+               270: "SkirtLeft", 300: "SkirtFrontL", 315: "SkirtFrontL"}
 skirt_bl = []
 SKIRT_BONES = []
 sk = P.get("skirt_bones")
@@ -132,14 +173,15 @@ if sk:
     sk_idx = np.load(f"{WORKDIR}/part_skirt_orig_idx.npy")
     skirt_bl = map_gltf_to_blender(sk_idx)
     ax, az = sk["axis"]
-    for name, deg in [("SkirtFront", 0), ("SkirtFrontR", 60), ("SkirtBackR", 120),
-                      ("SkirtBack", 180), ("SkirtBackL", 240), ("SkirtFrontL", 300)]:
+    for deg in sorted(int(d) for d in sk["tail_r_by_angle"]):
+        name = SKIRT_NAMES[deg]
         th = math.radians(deg)
         r_head = sk["head_r"]; r_tail = sk["tail_r_by_angle"][str(deg)]
         head_g = (ax + r_head * math.cos(th), sk["head_y"], az + r_head * math.sin(th))
         tail_g = (ax + r_tail * math.cos(th), sk["tail_y"], az + r_tail * math.sin(th))
         SKIRT_BONES.append((name, gltf_to_blender(head_g), gltf_to_blender(tail_g), deg))
-    print("SKIRT Blender verts:", len(skirt_bl))
+    print("SKIRT Blender verts:", len(skirt_bl),
+          "chains:", [(n, d) for n, _, _, d in SKIRT_BONES])
 
 # ---------- rest-pose evaluated positions BEFORE ----------
 def evaluated_positions():
@@ -306,56 +348,119 @@ after = evaluated_positions()
 diff = np.abs(after - before).max(axis=1)
 print(f"REST_POSE max diff: {diff.max():.6f} | verts moved >1e-4: {(diff > 1e-4).sum()} | >1e-3: {(diff > 1e-3).sum()}")
 
-# ---------- spring bone extension ----------
+# ---------- spring bone extension (P0 layout) ----------
+from mathutils import Vector as _Vector
 sb = arm.data.vrm_addon_extension.spring_bone1
-COLLIDERS = P.get("colliders", [["mixamorig:Hips", 0.07], ["mixamorig:Spine", 0.07],
-             ["mixamorig:LeftUpLeg", 0.055], ["mixamorig:RightUpLeg", 0.055],
-             ["mixamorig:LeftArm", 0.045], ["mixamorig:RightArm", 0.045]])
-for bone_name, radius in COLLIDERS:
+
+def bone_local_point(bone_name, blender_point):
+    """Desired armature-space point -> collider offset (bone-local)."""
+    bone = arm.data.bones[bone_name]
+    return tuple(bone.matrix_local.inverted() @ _Vector(blender_point))
+
+def add_sphere_collider(bone_name, radius, blender_point=None):
     c = sb.add_collider(bpy.context, arm)
     c.node.bone_name = bone_name
     c.reset_bpy_object(bpy.context, arm)
-    c.shape.sphere.offset = (0.0, 0.0, 0.0)
+    c.shape.sphere.offset = (bone_local_point(bone_name, blender_point)
+                             if blender_point is not None else (0.0, 0.0, 0.0))
     c.shape.sphere.radius = radius
-    print("COLLIDER", bone_name, "r=", radius, "uuid=", c.uuid[:8])
-collider_uuids = [sb.colliders[i].uuid for i in range(len(sb.colliders))]
-print("COLLIDER_UUIDS fresh:", [u[:8] for u in collider_uuids])
-cg = sb.add_collider_group()
-cg.vrm_name = "Body"
-group_uuid = cg.uuid
-for u in collider_uuids:
-    ref = cg.add_collider()
-    ref.collider_uuid = u
-print("COLLIDER_GROUP Body uuid:", group_uuid[:8], "members:",
-      [(cg.colliders[j].collider_uuid[:8] if cg.colliders[j].collider_uuid else "EMPTY")
-       for j in range(len(cg.colliders))])
+    print("COLLIDER sphere", bone_name, "r=", radius,
+          "offset=", tuple(round(v, 4) for v in c.shape.sphere.offset))
+    return c.uuid
 
-def add_spring(name, center, bone_names, stiffness, gravity, drag, hit_radius):
+def add_capsule_collider(bone_name, radius, blender_a, blender_b):
+    c = sb.add_collider(bpy.context, arm)
+    c.node.bone_name = bone_name
+    c.reset_bpy_object(bpy.context, arm)
+    c.shape_type = 'Capsule'
+    c.shape.capsule.offset = bone_local_point(bone_name, blender_a)
+    c.shape.capsule.tail = bone_local_point(bone_name, blender_b)
+    c.shape.capsule.radius = radius
+    print("COLLIDER capsule", bone_name, "r=", radius,
+          "offset=", tuple(round(v, 4) for v in c.shape.capsule.offset),
+          "tail=", tuple(round(v, 4) for v in c.shape.capsule.tail))
+    return c.uuid
+
+def add_group(name, collider_uuids):
+    cg = sb.add_collider_group()
+    cg.vrm_name = name
+    for u in collider_uuids:
+        ref = cg.add_collider()
+        ref.collider_uuid = u
+    print("COLLIDER_GROUP", name, "members:", len(collider_uuids))
+    return cg.uuid
+
+# Body spheres for the hair springs.
+body_uuids = [add_sphere_collider(b, r) for b, r in
+              [("mixamorig:Hips", 0.07), ("mixamorig:Spine", 0.07),
+               ("mixamorig:LeftArm", 0.045), ("mixamorig:RightArm", 0.045)]]
+body_group_uuid = add_group("Body", body_uuids)
+
+# Skirt collision: thigh capsules + one ball wall per chain.
+SKIRT_HIT_RADIUS = 0.02
+WALL_RADIUS = 0.45
+WALL_GAP = SKIRT_HIT_RADIUS + 0.012  # rest clearance beyond hit radius
+skirt_group_uuid = {}
+if SKIRT_BONES:
+    thigh_uuids = []
+    for leg in ("mixamorig:LeftUpLeg", "mixamorig:RightUpLeg"):
+        bone = arm.data.bones[leg]
+        a = bone.head_local.lerp(bone.tail_local, 0.10)
+        b = bone.head_local.lerp(bone.tail_local, 0.88)
+        thigh_uuids.append(add_capsule_collider(leg, 0.055, tuple(a), tuple(b)))
+    ax_b, ay_b = -sk["axis"][1], -sk["axis"][0]  # skirt axis, Blender XY
+    for name, head, tail, deg in SKIRT_BONES:
+        ux, uy = tail[0] - ax_b, tail[1] - ay_b
+        norm = math.hypot(ux, uy)
+        ux, uy = ux / norm, uy / norm
+        wall_center = (tail[0] - ux * (WALL_RADIUS + WALL_GAP),
+                       tail[1] - uy * (WALL_RADIUS + WALL_GAP),
+                       tail[2])
+        wall_uuid = add_sphere_collider("mixamorig:Hips", WALL_RADIUS,
+                                        wall_center)
+        skirt_group_uuid[name] = add_group(name, thigh_uuids + [wall_uuid])
+        print(f"WALL {name} deg={deg} hem={tuple(round(v, 4) for v in tail)} "
+              f"centre={tuple(round(v, 4) for v in wall_center)}")
+
+def _gradient(n, root, tip):
+    if n == 1:
+        return [root]
+    return [root + (tip - root) * i / (n - 1) for i in range(n)]
+
+def add_spring(name, bone_names, stiffness, gravity, drag, hit_radius,
+               group_uuid):
+    """stiffness/drag are (root, tip) gradient endpoints; no center."""
     spr = sb.add_spring()
     spr.vrm_name = name
-    spr.center.bone_name = center
-    for bn in bone_names:
+    spr.center.bone_name = ""  # a center cancels inertia; gate enforces
+    n = len(bone_names)
+    stiffs = _gradient(n, *stiffness)
+    drags = _gradient(n, *drag)
+    for i, bn in enumerate(bone_names):
         j = spr.add_joint()
         j.node.bone_name = bn
-        j.stiffness = stiffness
+        j.stiffness = stiffs[i]
         j.gravity_power = gravity
         j.gravity_dir = (0.0, 0.0, -1.0)
-        j.drag_force = drag
+        j.drag_force = drags[i]
         j.hit_radius = hit_radius
     sref = spr.add_collider_group()
     sref.collider_group_uuid = group_uuid
-    print("SPRING", name, "center=", center, "joints=", bone_names)
+    print("SPRING", name, "joints=", bone_names,
+          "stiffness=", [round(s, 3) for s in stiffs],
+          "drag=", [round(d, 3) for d in drags], "gravity=", gravity)
     return spr
 
 for chain in CHAINS:
     nseg = len(CHAINS[chain])
-    add_spring(chain, "mixamorig:Head", [f"{chain}{i+1}" for i in range(nseg + 1)],
-               stiffness=1.0, gravity=0.2, drag=0.5, hit_radius=0.015)
-for sname, deg in [("SkirtFront", 0), ("SkirtFrontR", 60), ("SkirtBackR", 120),
-                   ("SkirtBack", 180), ("SkirtBackL", 240), ("SkirtFrontL", 300)]:
-    if sname in skirt_names:
-        add_spring(sname, "mixamorig:Hips", [sname, sname + "Tip"],
-                   stiffness=2.0, gravity=0.3, drag=0.5, hit_radius=0.02)
+    add_spring(chain, [f"{chain}{i+1}" for i in range(nseg + 1)],
+               stiffness=(1.4, 0.7), gravity=0.15, drag=(0.50, 0.35),
+               hit_radius=0.015, group_uuid=body_group_uuid)
+for name, _head, _tail, _deg in SKIRT_BONES:
+    add_spring(name, [name, name + "Tip"],
+               stiffness=(2.2, 1.2), gravity=0.06, drag=(0.65, 0.55),
+               hit_radius=SKIRT_HIT_RADIUS,
+               group_uuid=skirt_group_uuid[name])
 
 bpy.ops.wm.save_as_mainfile(filepath=blend_out)
 print("SAVED", blend_out)
