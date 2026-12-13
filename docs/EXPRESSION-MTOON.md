@@ -177,3 +177,24 @@
 - 新：`mvp/preview/shot-tool/`（puppeteer-core 截图驱动，含 Hatch WebGL 策略文件逻辑；
   之前 /tmp 下的旧版已随 VM 重置丢失，本版放在 workspace 里持久化）
 - 未动：修复版 GLB、未修复版 VRM、PBR 修复版 VRM（均有备份）；Tripo 余额未变。
+
+## 7. 表情注册表 26 键 → 31 表情（2026-12-13，P0）
+
+表情从「一 morph 一表情」改为部位键组合：26 个键
+（目 12 + 口 9 + 眉 5，`tools/expression_registry.py` 数据层）
+组合成 31 个 VRM 表情（13 preset + 18 custom）。情绪 =
+目键 + 口键 + 眉键各 1.0；动眼表情 block 眨眼/视线、动口
+表情 block 唇同步（override 纪律）。绑定规则：表情所需键
+全部有 shape key 才导出，缺键跳过并在日志列出，绝不半绑定
+（如 happy 缺笑眼键时不会拿全闭眼凑数）。
+
+本轮落地：blink 拆成 blinkLeft/blinkRight 两个 shape key
+（左右按眼中心 glTF Z 相对嘴中心判定，角色左 = -Z，已用
+LeftArm 关节位置核实），morph target 6→7。已导出 11 个
+表情：blink/blinkLeft/blinkRight/aa/ih/ou/ee/oh +
+winkLeft/winkRight/halfBlink。其余 20 个等 P1 补形变键后
+自动激活，注册表不用改。预览器加左眨眼/右眨眼按钮。
+
+验证（2026-12-13）：run-01/run-05 重导出，像素差分确认
+blinkLeft 落在角色左眼、blinkRight 落在右眼；检查点
+morph 门禁更新为 7 target + 8 preset + 3 custom 全绑定。
