@@ -356,8 +356,10 @@ class Pipeline:
             raise ValueError(f"morph/MToon export failed (rc={rc}); "
                              "see logs/morph.log")
         moved = {m.group(1): int(m.group(2)) for m in re.finditer(
-            r"(blink|aa|ih|ou|ee|oh) verts moved: (\d+)", out)}
-        weak = [k for k in ("blink", "aa", "ih", "ou", "ee", "oh")
+            r"(blinkLeft|blinkRight|aa|ih|ou|ee|oh) verts moved: (\d+)",
+            out)}
+        weak = [k for k in ("blinkLeft", "blinkRight",
+                            "aa", "ih", "ou", "ee", "oh")
                 if moved.get(k, 0) < 3]
         if weak:
             raise ValueError(
