@@ -1,5 +1,7 @@
-"""Add blink + aa + ih + ou + ee + oh shape keys to the segmented model, bind VRM
-expressions, convert to MToon and export VRM. Copy of morph_export_v2.py plus the
+"""Add blinkLeft/blinkRight + aa + ih + ou + ee + oh shape keys to the
+segmented model, bind VRM expressions through the 26-key -> 31-expression
+registry (tools/expression_registry.py), convert to MToon and export VRM.
+Copy of morph_export_v2.py plus the
 ARM FIX: rotate the whole skeleton -90 deg about Blender Z (glTF -90 deg about Y,
 model faces glTF +X -> +Z, VRM standard) BEFORE export, so the exporter's T-pose
 normalisation (arms -> Blender +/-X) lands sideways instead of forward/backward.
@@ -91,13 +93,27 @@ def falloff(gltf_y, gltf_z, cy, cz, ry, rz):
 # because aa v1 proved a lip-only morph reads too weak (30 px -> 249 px).
 import math as _math
 basis = mesh_obj.shape_key_add(name="Basis")
-blink_key = mesh_obj.shape_key_add(name="blink")
+# Blink is authored per eye (registry keys blink_L / blink_R) so
+# blinkLeft / blinkRight / wink customs work; the combined blink
+# preset binds both keys.  Side is decided by the eye centre's glTF Z
+# relative to the mouth centre (character left = -Z in the GLB frame,
+# verified against LeftArm/LeftUpLeg joint positions 2026-12-13), not
+# by the eyeA/eyeB label, so hand-measured params cannot flip it.
+EYE_SIDE = {}
+for _part in ("eyeA", "eyeB"):
+    EYE_SIDE[_part] = "blinkLeft" if EYE[_part][1] < MOUTH_C[1] else "blinkRight"
+assert EYE_SIDE["eyeA"] != EYE_SIDE["eyeB"], f"eye sides ambiguous: {EYE} mouth {MOUTH_C}"
+print("EYE_SIDE:", EYE_SIDE)
+blink_left_key = mesh_obj.shape_key_add(name="blinkLeft")
+blink_right_key = mesh_obj.shape_key_add(name="blinkRight")
 aa_key = mesh_obj.shape_key_add(name="aa")
 ih_key = mesh_obj.shape_key_add(name="ih")
 ou_key = mesh_obj.shape_key_add(name="ou")
 ee_key = mesh_obj.shape_key_add(name="ee")
 oh_key = mesh_obj.shape_key_add(name="oh")
-blink_data = blink_key.data; aa_data = aa_key.data
+blink_data = {"blinkLeft": blink_left_key.data,
+              "blinkRight": blink_right_key.data}
+aa_data = aa_key.data
 ih_data = ih_key.data; ou_data = ou_key.data
 ee_data = ee_key.data; oh_data = oh_key.data
 # mouth morph params: (open_y, stretch_z, bulge_x, narrow_z, narrow_y, jaw_drop)
@@ -115,8 +131,8 @@ _BASE_MORPHS = {
 }
 MOUTH_MORPHS = {k: tuple(v*MSCALE for v in vals) for k, vals in _BASE_MORPHS.items()}
 mouth_data = {"aa": aa_data, "ih": ih_data, "ou": ou_data, "ee": ee_data, "oh": oh_data}
-n_moved = {k: 0 for k in ["blink"] + list(MOUTH_MORPHS)}
-max_d = {k: 0.0 for k in ["blink"] + list(MOUTH_MORPHS)}
+n_moved = {k: 0 for k in ["blinkLeft", "blinkRight"] + list(MOUTH_MORPHS)}
+max_d = {k: 0.0 for k in ["blinkLeft", "blinkRight"] + list(MOUTH_MORPHS)}
 
 def jaw_weight(gy, gz, v, gx):
     """Plateau falloff of the lower-face jaw patch (same ellipse as aa v1)."""
@@ -138,9 +154,10 @@ for i, v in enumerate(verts):
         w = falloff(gy, gz, cy, cz, ry, rz)
         if w > 0:
             dy = -(gy - cy) * 0.85 * w  # squash toward eye center line (glTF Y -> Blender Z)
-            blink_data[i].co.z = v.co.z + dy
-            n_moved["blink"] += 1
-            max_d["blink"] = max(max_d["blink"], abs(dy))
+            key_name = EYE_SIDE[p]
+            blink_data[key_name][i].co.z = v.co.z + dy
+            n_moved[key_name] += 1
+            max_d[key_name] = max(max_d[key_name], abs(dy))
     elif p == "mouth":
         cy, cz = MOUTH_C
         ry, rz = MOUTH_R
@@ -172,7 +189,7 @@ for i, v in enumerate(verts):
                 d[i].co.z = v.co.z + dy
                 n_moved[name] += 1
                 max_d[name] = max(max_d[name], abs(dy))
-for _k in ["blink", "aa", "ih", "ou", "ee", "oh"]:
+for _k in ["blinkLeft", "blinkRight", "aa", "ih", "ou", "ee", "oh"]:
     print(f"{_k} verts moved: {n_moved[_k]}, max |d|={max_d[_k]:.4f}")
 
 # ---- MToon conversion (same as export_vrm_mtoon.py) ----
@@ -271,22 +288,36 @@ for _o in list(bpy.data.objects):
     if _o.name == "Icosphere":
         bpy.data.objects.remove(_o, do_unlink=True)
 
-# ---- bind VRM expressions to the shape keys ----
+# ---- bind VRM expressions through the 26-key registry ----
+# Expressions whose keys are not all authored yet are skipped (listed
+# in the log), never half-bound.  See tools/expression_registry.py.
 ext1 = arm.data.vrm_addon_extension.vrm1
 mesh_obj_name = mesh_obj.name
-def bind_expression(preset_name, key_name):
-    expr = getattr(ext1.expressions.preset, preset_name)
-    b = expr.morph_target_binds.add()
-    b.node.mesh_object_name = mesh_obj_name
-    b.index = key_name
-    b.weight = 1.0
-    print("BIND", preset_name, "->", key_name, "on", mesh_obj_name)
-bind_expression("blink", "blink")
-bind_expression("aa", "aa")
-bind_expression("ih", "ih")
-bind_expression("ou", "ou")
-bind_expression("ee", "ee")
-bind_expression("oh", "oh")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from expression_registry import binding_plan  # noqa: E402
+_shape_keys = [k.name for k in mesh_obj.data.shape_keys.key_blocks
+               if k.name != "Basis"]
+_plan, _skipped = binding_plan(_shape_keys)
+_PRESET_ATTR = {"blinkLeft": "blink_left", "blinkRight": "blink_right"}
+for _entry in _plan:
+    if _entry["preset"]:
+        _expr = getattr(ext1.expressions.preset,
+                        _PRESET_ATTR.get(_entry["name"], _entry["name"]))
+    else:
+        _expr = ext1.expressions.custom.add()
+        _expr.custom_name = _entry["name"]
+    _expr.override_blink = _entry["override_blink"]
+    _expr.override_look_at = _entry["override_look_at"]
+    _expr.override_mouth = _entry["override_mouth"]
+    for _key_name, _weight in _entry["binds"]:
+        _b = _expr.morph_target_binds.add()
+        _b.node.mesh_object_name = mesh_obj_name
+        _b.index = _key_name
+        _b.weight = _weight
+    print("BIND", _entry["name"], "->", _entry["binds"], "on", mesh_obj_name)
+print("EXPRESSIONS bound:", [e["name"] for e in _plan])
+print("EXPRESSIONS skipped (keys not authored yet):",
+      [s[0] for s in _skipped])
 
 print("SHAPE_KEYS:", [k.name for k in mesh_obj.data.shape_keys.key_blocks])
 
@@ -301,7 +332,7 @@ _R = _Matrix.Rotation(_math2.radians(-90.0), 4, 'Z')
 _Rnp = np.array(_R)[:3, :3]
 _pre_head = np.array(arm.data.bones["mixamorig:LeftArm"].head_local, dtype=np.float64)
 _pre_basis = np.array([tuple(v.co) for v in mesh_obj.data.shape_keys.key_blocks["Basis"].data], dtype=np.float64)
-_pre_blink = np.array([tuple(v.co) for v in mesh_obj.data.shape_keys.key_blocks["blink"].data], dtype=np.float64)
+_pre_blink = np.array([tuple(v.co) for v in mesh_obj.data.shape_keys.key_blocks["blinkLeft"].data], dtype=np.float64)
 arm.data.transform(_R)
 # NOTE: Mesh.transform() rotates mesh.data.vertices but NOT shape-key blocks
 # (verified by probe). Rotate vertices AND every key block manually with numpy.
@@ -318,7 +349,7 @@ for _o in list(bpy.data.objects):
 bpy.context.view_layer.update()
 _post_head = np.array(arm.data.bones["mixamorig:LeftArm"].head_local, dtype=np.float64)
 _post_basis = np.array([tuple(v.co) for v in mesh_obj.data.shape_keys.key_blocks["Basis"].data], dtype=np.float64)
-_post_blink = np.array([tuple(v.co) for v in mesh_obj.data.shape_keys.key_blocks["blink"].data], dtype=np.float64)
+_post_blink = np.array([tuple(v.co) for v in mesh_obj.data.shape_keys.key_blocks["blinkLeft"].data], dtype=np.float64)
 print(f"ARMFIX LeftArm head: {np.round(_pre_head, 4)} -> {np.round(_post_head, 4)} "
       f"(exp {np.round(_Rnp @ _pre_head, 4)})")
 print(f"ARMFIX Basis max |after - R@before|: {np.abs(_post_basis - (_Rnp @ _pre_basis.T).T).max():.6f}")
